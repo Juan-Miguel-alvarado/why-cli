@@ -1,0 +1,222 @@
+# why
+
+**git blame that answers *why*, not just *who*.**
+
+<!-- TODO(v0.1): record docs/demo.gif — ten seconds, real terminal, no narration:
+     `why src/auth.rs:42-58`, then the same file with `--json | jq`. Then replace the
+     block below with:  ![why in ten seconds](docs/demo.gif)  -->
+
+```console
+$ why src/auth.rs:42-58
+src/auth.rs:42-58 · 2 commits · 2 authors
+
+● a3f8c21  Fix token refresh race condition                    Ana Ruiz · 4 months ago
+  lines 42-51
+
+● 7b1e004  Add auth middleware                                Luis Peña · 1 year ago
+  lines 52-58
+```
+
+You found a strange line. Normally that costs five steps and two context switches:
+`git blame`, `git show`, hunt for the pull request in a browser, read the review, follow the
+issue. `why` collapses all of it into one command.
+
+---
+
+## Install
+
+```sh
+cargo install --git https://github.com/OWNER/why why-cli
+```
+
+Or grab a prebuilt binary for Linux, macOS or Windows from the
+[releases page](https://github.com/OWNER/why/releases); every archive ships with a SHA-256
+checksum and `SHA256SUMS` covers the whole set.
+
+`why` needs `git` on your `PATH`. It needs nothing else — no token, no config file, no
+network.
+
+## Use
+
+```sh
+why src/auth.rs:42           # one line
+why src/auth.rs:42-58        # a range (git's `42,58` works too)
+why src/auth.rs              # the whole file, grouped by commit
+why src/auth.rs:42 --json    # machine readable
+why HEAD~20:src/auth.rs:42   # as it was twenty commits ago
+```
+
+| Flag | What it does |
+| --- | --- |
+| `-r`, `--rev <REV>` | Blame at a revision instead of the working tree |
+| `-j`, `--json` | Print the whole explanation as JSON |
+| `--color <auto\|always\|never>` | Colour control; `NO_COLOR` is honoured |
+| `-M`, `--detect-moves` | Follow lines that moved within a file |
+| `-C`, `--detect-copies` | Follow lines that moved between files (repeat for a wider search) |
+| `--ignore-revs <auto\|none\|FILE>` | Which commits to look past; `auto` uses `.git-blame-ignore-revs` |
+
+### Scripting
+
+`why --json` prints a versioned document. `schema_version` is bumped only for changes that
+would break a consumer — new fields do not count, which is why `pull_request` and `chain`
+already exist and are simply empty until the features that fill them ship.
+
+```sh
+why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summary)"'
+```
+
+## What works today
+
+This is **v0.1**, the local core. Everything it prints comes from your clone.
+
+- [x] Line, range and whole-file attribution, grouped by commit
+- [x] Move and copy detection, and `.git-blame-ignore-revs`
+- [x] Coloured text output and `--json`
+- [ ] **v0.2** — pull request descriptions, review comments and linked issues from GitHub
+- [ ] **v0.3** — `--deep`: following a line back through refactors
+- [ ] **v0.4** — a TUI for browsing a file and its history side by side
+
+---
+
+## Design decisions
+
+The non-obvious choices, and why they went that way.
+
+### Shelling out to `git` instead of linking libgit2
+
+`why` runs the `git` executable. The usual argument for `git2`/libgit2 is that it removes the
+dependency on an installed git and gives structured access, and both are true. It loses
+anyway, for one decisive reason: **libgit2's blame implements neither move nor copy
+detection.** All four flags exist in the API and all four carry the same comment in
+`include/git2/blame.h`:
+
+> `GIT_BLAME_TRACK_COPIES_SAME_FILE` … *This is not yet implemented and reserved for future
+> use.*
+
+Refactor tracking (`--deep`, v0.3) is the feature that makes this tool worth having rather
+than a prettier `git blame`, and it is built entirely on `-C -M`. Choosing libgit2 would mean
+reimplementing blame from scratch to get it back.
+
+Everything else falls out in the same direction. The subprocess sees exactly what the user
+sees — the same `.mailmap`, the same `blame.ignoreRevsFile`, the same `diff.algorithm`, the
+same `core.autocrlf`. There is no C toolchain in the build, so cross-compiling to six targets
+is a `rustup target add`. And `--porcelain` is a documented, machine-oriented format that git
+treats as a compatibility contract.
+
+The cost is a hard dependency on `git` being installed. For a tool whose entire purpose is
+git archaeology, that is not a real cost, and it is detected up front with one clear message
+rather than a confusing failure three calls in.
+
+### Two processes, no matter how big the file
+
+A single `git blame --porcelain` returns everything about every line *and*, deduplicated, the
+author, email, timestamp, timezone and summary of every commit involved. A second call,
+`git log --no-walk --stdin`, fills in parents and full message bodies for all of those commits
+at once — via stdin, so a file with hundreds of contributing commits cannot overflow the
+command line length limit on Windows.
+
+Two processes total, independent of the number of commits. That is what makes the local path
+fast enough to feel instant.
+
+### Honouring `.git-blame-ignore-revs` by default
+
+Git already has a standard way for a project to say "this commit was cosmetic, look past it":
+a list of commits in `.git-blame-ignore-revs`, wired up with `blame.ignoreRevsFile`. Where a
+project maintains one, it beats any heuristic `why` could invent, because it is not a guess —
+it is a statement of intent by the people who made the change. `--ignore-revs auto` (the
+default) picks it up without being asked; `--ignore-revs none` turns it off.
+
+This also removes a large slice of the v0.3 problem before any inference is involved.
+
+### Resolving a commit to a pull request (v0.2)
+
+Four strategies, cheapest first, stopping at the first hit:
+
+1. **Squash suffix** — the summary ends in `(#123)`, which is what GitHub's squash merge
+   writes by default. Free, and reliable.
+2. **Trailers** — a `Pull-Request:` or similar trailer in the message body. Free, but depends
+   on the project's conventions, so it is marked as such.
+3. **Merge commit** — `git log --merges --ancestry-path` finds the merge that first carried
+   the commit into the default branch, and `Merge pull request #N from …` names it. Local,
+   costs a history walk, near certain when it hits.
+4. **The API** — `GET /repos/{owner}/{repo}/commits/{sha}/pulls`. Authoritative, and the only
+   one that needs the network, so it goes last.
+
+Which strategy answered is recorded and shown, because they are not equally trustworthy.
+
+The `Forge` trait returns a bare pull request *number* from the commit lookup rather than a
+whole `PullRequest`. The two halves have opposite caching properties: the mapping is often
+derivable locally for free, while the pull request body can only come from the network but is
+immutable once merged and can therefore be cached forever. Keeping them apart means a cached
+pull request never needs a request to find it again.
+
+### Following history through refactors (v0.3)
+
+A plain `git blame` lies about intent. Reformat a file and every line now belongs to the
+person who ran the formatter. `--deep` keeps walking backwards past commits that did not
+change what the code *means*.
+
+The judgement of "did not change what it means" is made **per hunk, from content**, not from
+commit-level statistics. Specifically, for the lines actually being asked about, the versions
+either side of the commit are compared under progressively looser normalisation: identical
+(a pure move), identical ignoring whitespace, the same tokens laid out differently, or the
+same tokens with one identifier consistently substituted. Each level produces a different
+label in the chain.
+
+Commit-level signals — a message mentioning `rustfmt`, an entry in `.git-blame-ignore-revs`,
+the ratio of lines touched to files touched — only adjust the confidence shown. In
+particular, "this commit touched a lot of files" is deliberately *not* a decision criterion:
+it correlates with a commit being large, not with it being cosmetic. A dependency bump or a
+vendoring commit touches hundreds of files and absolutely does introduce logic, while a
+formatter run over one file touches one.
+
+The whole chain is shown, not just its endpoint — `formatting (b2c) → rename (9f1) →
+original logic (a3f)` — because seeing the reasoning is half the value. Every link carries a
+confidence level. A tool that invents history is worse than no tool.
+
+### Errors versus notes
+
+`Error` is reserved for failures that make *any* answer impossible: git missing, not a
+repository, path not tracked, the file is binary. Everything else — an unresolvable commit,
+an unreadable remote, a missing token, a shallow clone that hides the real origin — becomes a
+`Note` on the `Explanation`, and the rest of the output prints regardless. One broken commit
+never costs you the other fourteen.
+
+### Cache format (v0.2)
+
+One JSON file per key under the platform cache directory, written to a temporary file and
+renamed into place — atomic on all three platforms. Corruption reads as a cache miss, never
+as an error. A `v1/` path segment versions the schema; an incompatible change becomes `v2/`
+and the old directory is deleted. No SQLite: the weight, the locking and the migrations all
+buy something this workload does not need.
+
+---
+
+## Architecture
+
+```
+crates/core   why-core   the engine — blame, history, forge, cache
+                         no terminal, no CLI, no TUI; embeddable in an editor plugin
+crates/cli    why-cli    the `why` binary — argument parsing, rendering, TUI
+```
+
+`why-core` depends on `serde` and `thiserror`. That is the whole list. Timestamps are stored
+as a Unix epoch plus a UTC offset, exactly as git records them, and turning that into
+"4 months ago" is presentation, so it happens in the front end and no date library enters the
+engine.
+
+## Development
+
+```sh
+cargo test --workspace                                        # unit + integration
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+Test fixtures are built programmatically: each test creates the repository it needs in a
+temporary directory, with deterministic authors and timestamps. Nothing is committed to the
+tree, so a fixture cannot drift from what it claims to test. No test touches the network.
+
+## Licence
+
+MIT or Apache-2.0, at your option.

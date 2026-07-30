@@ -1,0 +1,4 @@
+edition = "2024"
+max_width = 100
+# Keep short constructs on one line up to max_width instead of the default narrow thresholds.
+use_small_heuristics = "Max"

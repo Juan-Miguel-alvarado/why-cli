@@ -13,12 +13,12 @@ issue. `why` collapses all of it into one command.
 ## Install
 
 ```sh
-cargo install --git https://github.com/OWNER/why why-cli
+cargo install --git https://github.com/Juan-Miguel-alvarado/why-cli why-cli
 ```
 
 Or grab a prebuilt binary for Linux, macOS or Windows from the
-[releases page](https://github.com/OWNER/why/releases); every archive ships with a SHA-256
-checksum and `SHA256SUMS` covers the whole set.
+[releases page](https://github.com/Juan-Miguel-alvarado/why-cli/releases); every archive
+ships with a SHA-256 checksum, and `SHA256SUMS` covers the whole set.
 
 `why` needs `git` on your `PATH`. It needs nothing else — no token, no config file, no
 network.

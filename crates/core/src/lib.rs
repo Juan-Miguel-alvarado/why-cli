@@ -1,4 +1,5 @@
-//! The engine behind [`why`](https://github.com/OWNER/why): line-level git archaeology.
+//! The engine behind [`why`](https://github.com/Juan-Miguel-alvarado/why-cli):
+//! line-level git archaeology.
 //!
 //! `why-core` answers "why does this line exist" by combining `git blame` with the commit, pull
 //! request and issue trail behind it. It knows nothing about terminals, colours or command line
@@ -39,8 +40,6 @@
 //! `why-core` shells out to the `git` executable instead of linking libgit2, because libgit2's
 //! blame implements neither move nor copy detection — the exact feature refactor tracking is
 //! built on. See the README for the full argument.
-
-#![doc(html_root_url = "https://docs.rs/why-core")]
 
 mod blame;
 mod commit;

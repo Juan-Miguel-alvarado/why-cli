@@ -2,20 +2,7 @@
 
 **git blame that answers *why*, not just *who*.**
 
-<!-- TODO(v0.1): record docs/demo.gif — ten seconds, real terminal, no narration:
-     `why src/auth.rs:42-58`, then the same file with `--json | jq`. Then replace the
-     block below with:  ![why in ten seconds](docs/demo.gif)  -->
-
-```console
-$ why src/auth.rs:42-58
-src/auth.rs:42-58 · 2 commits · 2 authors
-
-● a3f8c21  Fix token refresh race condition                    Ana Ruiz · 4 months ago
-  lines 42-51
-
-● 7b1e004  Add auth middleware                                Luis Peña · 1 year ago
-  lines 52-58
-```
+![why explaining two ranges of lines in the ripgrep repository](docs/demo.gif)
 
 You found a strange line. Normally that costs five steps and two context switches:
 `git blame`, `git show`, hunt for the pull request in a browser, read the review, follow the
@@ -216,6 +203,17 @@ cargo fmt --all --check
 Test fixtures are built programmatically: each test creates the repository it needs in a
 temporary directory, with deterministic authors and timestamps. Nothing is committed to the
 tree, so a fixture cannot drift from what it claims to test. No test touches the network.
+
+The README's GIF is generated, not hand-made. It runs the release binary against a real
+checkout and animates its actual output, so it cannot drift from what the tool prints:
+
+```sh
+cargo build --release
+git clone https://github.com/BurntSushi/ripgrep /tmp/ripgrep
+python3 docs/make-demo.py --repo /tmp/ripgrep
+```
+
+It needs ImageMagick with the Pango delegate (`magick -list format | grep PANGO`).
 
 ## Licence
 

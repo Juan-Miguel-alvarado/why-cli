@@ -85,8 +85,15 @@ fn search_root(path: &Path) -> PathBuf {
     }
 }
 
+/// How wide to lay the output out.
+///
+/// The terminal is asked first; `COLUMNS` is honoured when there is no terminal to ask, which is
+/// what makes output reproducible when piped into a file or a recording.
 fn terminal_width() -> usize {
-    terminal_size::terminal_size().map_or(100, |(terminal_size::Width(w), _)| w as usize)
+    if let Some((terminal_size::Width(width), _)) = terminal_size::terminal_size() {
+        return width as usize;
+    }
+    std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).unwrap_or(100)
 }
 
 /// An extra line of help for the errors where the fix is not obvious.

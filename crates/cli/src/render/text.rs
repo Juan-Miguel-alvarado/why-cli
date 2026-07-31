@@ -1,6 +1,7 @@
 //! Human readable output.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use anstyle::{AnsiColor, Color, Style};
 use why_core::{Entry, Explanation, NoteLevel, Span};
@@ -42,7 +43,7 @@ pub fn render(out: &mut impl Write, explanation: &Explanation, width: usize) -> 
 
     for (index, entry) in explanation.entries.iter().enumerate() {
         writeln!(out)?;
-        render_entry(out, entry, index, width)?;
+        render_entry(out, entry, index, width, &target.path)?;
     }
 
     if !explanation.notes.is_empty() {
@@ -59,7 +60,13 @@ pub fn render(out: &mut impl Write, explanation: &Explanation, width: usize) -> 
     Ok(())
 }
 
-fn render_entry(out: &mut impl Write, entry: &Entry, index: usize, width: usize) -> io::Result<()> {
+fn render_entry(
+    out: &mut impl Write,
+    entry: &Entry,
+    index: usize,
+    width: usize,
+    blamed: &Path,
+) -> io::Result<()> {
     let bullet = Style::new().fg_color(Some(Color::Ansi(BULLETS[index % BULLETS.len()])));
     let sha = entry.commit.oid.short(7);
     let when = relative_time(entry.commit.author.timestamp);
@@ -86,18 +93,22 @@ fn render_entry(out: &mut impl Write, entry: &Entry, index: usize, width: usize)
         writeln!(out, "  {DIM}{right}{DIM:#}")?;
     }
 
-    writeln!(out, "  {DIM}{}{DIM:#}", describe_spans(&entry.spans))?;
+    writeln!(out, "  {DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))?;
     Ok(())
 }
 
 /// "lines 42-51" plus, when the lines were somewhere else at the time, where they came from.
-fn describe_spans(spans: &[Span]) -> String {
+///
+/// `blamed` is the file being explained. Comparing against it — rather than against the group's
+/// own first span — is what surfaces a whole group that arrived from a renamed or split file,
+/// which is precisely the case worth reporting.
+fn describe_spans(spans: &[Span], blamed: &Path) -> String {
     let here = spans.iter().map(|s| s.current.to_string()).collect::<Vec<_>>().join(", ");
     let label = if spans.len() == 1 && spans[0].current.len() == 1 { "line" } else { "lines" };
 
     let moved: Vec<String> = spans
         .iter()
-        .filter(|s| s.original != s.current || s.original_path != spans[0].original_path)
+        .filter(|s| s.original != s.current || s.original_path != blamed)
         .map(|s| format!("{}:{}", s.original_path.display(), s.original))
         .collect();
 
@@ -155,7 +166,7 @@ fn humanize(seconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use why_core::{Explanation, LineRange, Note, SCHEMA_VERSION, Span, Target};
 
@@ -181,11 +192,24 @@ mod tests {
 
     #[test]
     fn span_description_mentions_the_old_location_only_when_it_moved() {
-        assert_eq!(describe_spans(&[span((42, 51), (42, 51), "a.rs")]), "lines 42-51");
-        assert_eq!(describe_spans(&[span((7, 7), (7, 7), "a.rs")]), "line 7");
+        let here = Path::new("a.rs");
+        assert_eq!(describe_spans(&[span((42, 51), (42, 51), "a.rs")], here), "lines 42-51");
+        assert_eq!(describe_spans(&[span((7, 7), (7, 7), "a.rs")], here), "line 7");
         assert_eq!(
-            describe_spans(&[span((42, 51), (12, 21), "old.rs")]),
+            describe_spans(&[span((42, 51), (12, 21), "old.rs")], here),
             "lines 42-51 — was old.rs:12-21"
+        );
+    }
+
+    #[test]
+    fn a_whole_group_that_came_from_a_renamed_file_still_reports_the_old_name() {
+        // The line numbers did not move, only the file did. Comparing each span against the
+        // group's own first span (rather than against the file being blamed) hid this entirely:
+        // every span matched the first one, so nothing was ever reported as moved.
+        let spans = [span((1, 3), (1, 3), "src/auth.rs"), span((5, 6), (5, 6), "src/auth.rs")];
+        assert_eq!(
+            describe_spans(&spans, Path::new("src/session.rs")),
+            "lines 1-3, 5-6 — was src/auth.rs:1-3, src/auth.rs:5-6"
         );
     }
 

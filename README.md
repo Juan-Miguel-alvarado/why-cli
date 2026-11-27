@@ -6,7 +6,7 @@
 
 You found a strange line. Normally that costs five steps and two context switches:
 `git blame`, `git show`, hunt for the pull request in a browser, read the review, follow the
-issue. `why` collapses all of it into one command.
+issue. `why` collapses all of it into one command
 
 ---
 

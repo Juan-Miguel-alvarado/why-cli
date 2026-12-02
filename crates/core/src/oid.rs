@@ -44,7 +44,7 @@ impl Oid {
             return Err(invalid());
         }
         let mut bytes = [0u8; 32];
-        for (i, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+        for (i, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let hi = (chunk[0] as char).to_digit(16).ok_or_else(invalid)?;
             let lo = (chunk[1] as char).to_digit(16).ok_or_else(invalid)?;
             bytes[i] = u8::try_from(hi * 16 + lo).map_err(|_| invalid())?;

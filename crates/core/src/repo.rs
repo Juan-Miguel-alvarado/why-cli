@@ -150,11 +150,8 @@ impl Repo {
     /// Only consulted when the user has not configured `blame.ignoreRevsFile` themselves, which
     /// git already honours on our behalf.
     pub(crate) fn default_ignore_revs(&self) -> Option<PathBuf> {
-        let configured = self
-            .git
-            .try_run(&["config", "--get", "blame.ignoreRevsFile"])
-            .ok()
-            .is_some_and(|o| o.success);
+        let configured =
+            self.git.try_run(&["config", "--get", "blame.ignoreRevsFile"]).is_ok_and(|o| o.success);
         if configured {
             return None;
         }

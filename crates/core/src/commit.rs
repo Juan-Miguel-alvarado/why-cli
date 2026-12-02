@@ -142,7 +142,7 @@ mod tests {
     fn handles_summary_only() {
         let (summary, body) = split_message("Fix the thing\n");
         assert_eq!(summary, "Fix the thing");
-        assert!(body.is_empty());
+        assert_eq!(body, "");
     }
 
     #[test]

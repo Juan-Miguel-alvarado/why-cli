@@ -92,7 +92,7 @@ fn an_empty_file() {
 
     let explanation = explain(&repo.open(), &target("empty.txt"), &Options::default()).unwrap();
 
-    assert!(explanation.entries.is_empty());
+    assert_eq!(explanation.entries, [] as [why_core::Entry; 0]);
     assert_eq!(explanation.author_count(), 0);
     assert!(
         explanation.notes.iter().any(|n| n.message.contains("no lines")),

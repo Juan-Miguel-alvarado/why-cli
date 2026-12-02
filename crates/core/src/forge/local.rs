@@ -1,19 +1,71 @@
 //! Finding a commit's pull request from the clone alone.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write;
 
 use super::{Provenance, PullRequest};
 use crate::commit::{self, Commit};
 use crate::error::Result;
 use crate::explain::{Entry, Note};
+use crate::git::Background;
 use crate::oid::Oid;
 use crate::repo::Repo;
+
+/// The default branch's history, read while blame runs so that waiting for both costs little more
+/// than waiting for one.
+pub(crate) struct History {
+    tip: Result<Option<Oid>>,
+    reading: Option<Background>,
+}
+
+impl History {
+    /// Starts reading.
+    pub(crate) fn start(repo: &Repo) -> Self {
+        if repo.is_shallow() {
+            return Self { tip: Ok(None), reading: None };
+        }
+        let tip = repo.default_branch_tip();
+        let reading = match &tip {
+            Ok(Some(tip)) => repo.git().start(&["rev-list", "--parents", &tip.to_string(), "--"]),
+            _ => None,
+        };
+        Self { tip, reading }
+    }
+
+    /// The part of the history that can say who carried `commits`, and where it ends.
+    fn read(self, repo: &Repo, commits: &[Oid]) -> Result<Option<(Oid, String)>> {
+        let Some(tip) = self.tip? else {
+            return Ok(None);
+        };
+        let tip_arg = tip.to_string();
+        let shorter = if let [only] = commits {
+            // Whatever came before a lone commit cannot have carried it, so a shorter history will
+            // do. Which is quicker depends on its age: take whichever arrives first. Several
+            // commits would need their common ancestor, and finding it costs as much as reading
+            // everything.
+            let before = format!("^{only}^@");
+            repo.git().start(&["rev-list", "--parents", &tip_arg, &before, "--"])
+        } else {
+            None
+        };
+        let text = match (self.reading, shorter) {
+            (Some(whole), Some(shorter)) => Background::first(whole, shorter),
+            (whole, shorter) => whole.or(shorter).and_then(Background::finish),
+        };
+        if let Some(text) = text {
+            return Ok(Some((tip, text)));
+        }
+        // Asking again, in the foreground, also yields the reason if it fails again.
+        let revisions = format!("{tip_arg}\n").into_bytes();
+        let text =
+            repo.git().run_text_with_stdin(&["rev-list", "--parents", "--stdin"], revisions)?;
+        Ok(Some((tip, text)))
+    }
+}
 
 /// Fills in the pull request of every entry whose commit can be linked to one.
 ///
 /// Never fails: a lookup that goes wrong becomes a note and leaves the entries as they were.
-pub(crate) fn link(repo: &Repo, entries: &mut [Entry], notes: &mut Vec<Note>) {
+pub(crate) fn link(repo: &Repo, history: History, entries: &mut [Entry], notes: &mut Vec<Note>) {
     for entry in entries.iter_mut() {
         entry.pull_request = from_message(&entry.commit);
     }
@@ -32,7 +84,7 @@ pub(crate) fn link(repo: &Repo, entries: &mut [Entry], notes: &mut Vec<Note>) {
         return;
     }
 
-    match from_merges(repo, &pending) {
+    match from_merges(repo, history, &pending) {
         Ok(mut found) => {
             for entry in entries.iter_mut().filter(|e| e.pull_request.is_none()) {
                 entry.pull_request = found.remove(&entry.commit.oid);
@@ -54,22 +106,16 @@ fn from_message(commit: &Commit) -> Option<PullRequest> {
 
 /// The pull requests named by the merges that first carried each commit into the default branch.
 ///
-/// Costs at most three git processes, however many commits are asked about.
-fn from_merges(repo: &Repo, commits: &[Oid]) -> Result<BTreeMap<Oid, PullRequest>> {
-    let Some(tip) = repo.default_branch_tip()? else {
+/// Costs the same few git processes however many commits are asked about.
+fn from_merges(
+    repo: &Repo,
+    history: History,
+    commits: &[Oid],
+) -> Result<BTreeMap<Oid, PullRequest>> {
+    let Some((tip, text)) = history.read(repo, commits)? else {
         return Ok(BTreeMap::new());
     };
-    let mut revisions = format!("{tip}\n");
-    if let [only] = commits {
-        // Whatever came before a lone commit cannot have carried it. Several commits would need
-        // their common ancestor first, and finding it costs as much as reading everything.
-        writeln!(revisions, "^{only}^@").expect("writing to a string");
-    }
-    let history = repo
-        .git()
-        .run_text_with_stdin(&["rev-list", "--parents", "--stdin"], revisions.into_bytes())?;
-
-    let carriers = carriers(&Graph::parse(&history), &tip.to_string(), commits)?;
+    let carriers = carriers(&Graph::parse(&text), &tip.to_string(), commits)?;
     let merges: Vec<Oid> =
         carriers.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
     let messages = commit::load_details(repo, &merges)?;

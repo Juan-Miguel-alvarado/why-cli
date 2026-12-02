@@ -104,11 +104,12 @@ at once — via stdin, so a file with hundreds of contributing commits cannot ov
 command line length limit on Windows.
 
 Those two do the heavy lifting. A few cheap calls around them find the repository, the revision
-and the configuration. Commits whose message does not name a pull request cost at most three more
-between them: one to find the default branch, one to read the shape of its history, and one for
-the titles of the merges that matter. The total never depends on the number of commits; reading
-the history is the part that takes longer in longer histories. When a single commit needs it,
-everything before that commit is skipped.
+and the configuration. Finding pull requests adds at most four more: one to find the default
+branch, one to read the shape of its history, and one for the titles of the merges that matter.
+When a single commit needs the history, a fourth reads only the part since that commit, and
+whichever reading arrives first is used. The history is read while blame runs, so waiting for both
+costs little more than waiting for the slower one, and it is abandoned when every commit's message
+already named a pull request. A reading that fails is retried once. The total never depends on the number of commits.
 
 ### Honouring `.git-blame-ignore-revs` by default
 

@@ -135,6 +135,7 @@ pub struct Options {
 /// # Ok::<_, why_core::Error>(())
 /// ```
 pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explanation> {
+    let history = forge::local::History::start(repo);
     let blamed = blame::blame(repo, target, &options.blame)?;
     let mut notes = Vec::new();
 
@@ -166,7 +167,7 @@ pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explan
         });
     }
 
-    forge::local::link(repo, &mut entries, &mut notes);
+    forge::local::link(repo, history, &mut entries, &mut notes);
 
     // Git marks a commit it could not walk past as a boundary. For a root commit that is simply
     // the truth; in a shallow clone it means the trail does not end where it appears to, and

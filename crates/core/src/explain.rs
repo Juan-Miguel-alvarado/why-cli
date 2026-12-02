@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::blame::{self, BlameOptions, Span};
 use crate::commit::Commit;
 use crate::error::Result;
-use crate::forge::PullRequest;
+use crate::forge::{self, PullRequest};
 use crate::history::Link;
 use crate::oid::Oid;
 use crate::repo::Repo;
@@ -62,7 +62,7 @@ pub struct Entry {
     pub commit: Commit,
     /// Which of the requested lines it accounts for.
     pub spans: Vec<Span>,
-    /// The pull request that introduced it. Always `None` until forge enrichment (phase 2).
+    /// The pull request that introduced it, when the local history names one.
     pub pull_request: Option<PullRequest>,
     /// The trail of cosmetic commits walked past to get here. Always empty until `--deep`
     /// (phase 3).
@@ -122,7 +122,7 @@ pub struct Options {
 
 /// Explains why the targeted lines exist.
 ///
-/// Phase 1 answers entirely from local git data: no network, no configuration, no credentials.
+/// Answers entirely from local git data: no network, no configuration, no credentials.
 ///
 /// ```no_run
 /// # use why_core::{explain, Options, Repo, Target};
@@ -165,6 +165,8 @@ pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explan
             chain: Vec::new(),
         });
     }
+
+    forge::local::link(repo, &mut entries, &mut notes);
 
     // Git marks a commit it could not walk past as a boundary. For a root commit that is simply
     // the truth; in a shallow clone it means the trail does not end where it appears to, and

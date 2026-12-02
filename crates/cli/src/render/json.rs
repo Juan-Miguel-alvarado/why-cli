@@ -1,8 +1,8 @@
 //! Machine readable output.
 //!
 //! The serialised shape is [`why_core::Explanation`] verbatim, and it is a public contract: the
-//! fields later phases will fill in (`pull_request`, `chain`) are already there and merely empty,
-//! so a script written against v0.1 keeps working.
+//! fields later phases will fill in (such as `chain`) are already there and merely empty, so a
+//! script written against v0.1 keeps working.
 
 use std::io::{self, Write};
 

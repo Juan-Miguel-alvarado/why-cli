@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anstyle::{AnsiColor, Color, Style};
-use why_core::{Entry, Explanation, NoteLevel, Span};
+use why_core::{Entry, Explanation, NoteLevel, Provenance, Span};
 
 const DIM: Style = Style::new().dimmed();
 const BOLD: Style = Style::new().bold();
@@ -94,7 +94,22 @@ fn render_entry(
     }
 
     writeln!(out, "  {DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))?;
+    if let Some(pr) = &entry.pull_request {
+        writeln!(out, "  PR #{} {DIM}· {}{DIM:#}", pr.number, describe_provenance(pr.provenance))?;
+    }
     Ok(())
+}
+
+/// Where a pull request number came from, so the reader can judge how far to trust it.
+fn describe_provenance(provenance: Provenance) -> &'static str {
+    match provenance {
+        Provenance::SquashSuffix => "from the commit title",
+        Provenance::Trailer => "from the commit message",
+        Provenance::MergeCommit => "from the merge commit",
+        Provenance::Api => "from the forge",
+        // Anything a future release adds.
+        _ => "source unknown",
+    }
 }
 
 /// "lines 42-51" plus, when the lines were somewhere else at the time, where they came from.
@@ -168,7 +183,10 @@ fn humanize(seconds: i64) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use why_core::{Explanation, LineRange, Note, SCHEMA_VERSION, Span, Target};
+    use why_core::{
+        Commit, Entry, Explanation, LineRange, Note, Provenance, PullRequest, SCHEMA_VERSION,
+        Signature, Span, Target,
+    };
 
     use super::{describe_spans, humanize, render, truncate};
 
@@ -245,6 +263,44 @@ mod tests {
         assert!(text.contains("0 authors"));
         assert!(text.contains("Nothing to attribute here."));
         assert!(text.contains("has no lines"));
+    }
+
+    #[test]
+    fn a_pull_request_is_shown_with_how_it_was_found() {
+        let shown = |pull_request| {
+            let explanation = Explanation {
+                schema_version: SCHEMA_VERSION,
+                repo_root: PathBuf::from("/repo"),
+                target: Target::file("a.rs"),
+                revision: "a".repeat(40).parse().unwrap(),
+                entries: vec![Entry {
+                    commit: Commit {
+                        oid: "a".repeat(40).parse().unwrap(),
+                        author: Signature::default(),
+                        committer: Signature::default(),
+                        summary: "s".to_owned(),
+                        body: String::new(),
+                        parents: vec![],
+                    },
+                    spans: vec![span((1, 1), (1, 1), "a.rs")],
+                    pull_request,
+                    chain: vec![],
+                }],
+                notes: vec![],
+            };
+            let mut out = Vec::new();
+            render(&mut out, &explanation, 80).unwrap();
+            anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string()
+        };
+
+        for (provenance, how) in [
+            (Provenance::SquashSuffix, "PR #12 · from the commit title"),
+            (Provenance::Trailer, "PR #12 · from the commit message"),
+            (Provenance::MergeCommit, "PR #12 · from the merge commit"),
+        ] {
+            assert!(shown(Some(PullRequest::unresolved(12, provenance))).contains(how));
+        }
+        assert!(!shown(None).contains("PR"));
     }
 
     #[test]

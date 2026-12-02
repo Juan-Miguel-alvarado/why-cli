@@ -1,9 +1,13 @@
 //! The hosting platform a repository lives on.
 //!
-//! Phase 1 ships the data model and the trait but no implementation: `why` is deliberately useful
-//! with no network and no configuration, and forge enrichment is strictly an upgrade on top of
-//! that. Defining the types now keeps the `--json` schema stable from the first release, so the
+//! Pull request numbers are found locally; nothing talks to a forge yet: `why` is deliberately
+//! useful with no network and no configuration, and forge enrichment is strictly an upgrade on top
+//! of that. Defining the types now keeps the `--json` schema stable from the first release, so the
 //! fields below are always present — merely empty until there is something to put in them.
+//!
+//! In a fork, a locally found number may belong to the repository it was forked from.
+
+pub(crate) mod local;
 
 use crate::error::Result;
 use crate::oid::Oid;

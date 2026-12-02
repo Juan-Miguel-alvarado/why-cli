@@ -45,8 +45,8 @@ why HEAD~20:src/auth.rs:42   # as it was twenty commits ago
 ### Scripting
 
 `why --json` prints a versioned document. `schema_version` is bumped only for changes that
-would break a consumer — new fields do not count, which is why `pull_request` and `chain`
-already exist and are simply empty until the features that fill them ship.
+would break a consumer — new fields do not count, which is why `chain` already exists and is
+simply empty until the feature that fills it ships. `pull_request` is `null` when none was found.
 
 ```sh
 why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summary)"'
@@ -54,11 +54,12 @@ why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summ
 
 ## What works today
 
-This is **v0.1**, the local core. Everything it prints comes from your clone.
+This is the local core. Everything it prints comes from your clone.
 
 - [x] Line, range and whole-file attribution, grouped by commit
 - [x] Move and copy detection, and `.git-blame-ignore-revs`
 - [x] Coloured text output and `--json`
+- [x] Pull request numbers, found in the local history
 - [ ] **v0.2** — pull request descriptions, review comments and linked issues from GitHub
 - [ ] **v0.3** — `--deep`: following a line back through refactors
 - [ ] **v0.4** — a TUI for browsing a file and its history side by side
@@ -94,7 +95,7 @@ The cost is a hard dependency on `git` being installed. For a tool whose entire 
 git archaeology, that is not a real cost, and it is detected up front with one clear message
 rather than a confusing failure three calls in.
 
-### Two processes, no matter how big the file
+### A fixed number of processes, no matter how big the file
 
 A single `git blame --porcelain` returns everything about every line *and*, deduplicated, the
 author, email, timestamp, timezone and summary of every commit involved. A second call,
@@ -102,8 +103,12 @@ author, email, timestamp, timezone and summary of every commit involved. A secon
 at once — via stdin, so a file with hundreds of contributing commits cannot overflow the
 command line length limit on Windows.
 
-Two processes total, independent of the number of commits. That is what makes the local path
-fast enough to feel instant.
+Those two do the heavy lifting. A few cheap calls around them find the repository, the revision
+and the configuration. Commits whose message does not name a pull request cost at most three more
+between them: one to find the default branch, one to read the shape of its history, and one for
+the titles of the merges that matter. The total never depends on the number of commits; reading
+the history is the part that takes longer in longer histories. When a single commit needs it,
+everything before that commit is skipped.
 
 ### Honouring `.git-blame-ignore-revs` by default
 
@@ -117,19 +122,24 @@ This also removes a large slice of the v0.3 problem before any inference is invo
 
 ### Resolving a commit to a pull request (v0.2)
 
-Four strategies, cheapest first, stopping at the first hit:
+Four strategies, cheapest first, stopping at the first hit. The first three work today:
 
 1. **Squash suffix** — the summary ends in `(#123)`, which is what GitHub's squash merge
-   writes by default. Free, and reliable.
-2. **Trailers** — a `Pull-Request:` or similar trailer in the message body. Free, but depends
-   on the project's conventions, so it is marked as such.
-3. **Merge commit** — `git log --merges --ancestry-path` finds the merge that first carried
-   the commit into the default branch, and `Merge pull request #N from …` names it. Local,
-   costs a history walk, near certain when it hits.
+   writes by default. Free, and reliable, although some projects write issue numbers that way.
+2. **Trailers** — a `Pull-Request: #123` line in the last paragraph of the message. Free, but
+   depends on the project's conventions, so it is marked as such.
+3. **Merge commit** — `git rev-list --parents` gives the shape of the default branch
+   (`origin/HEAD`, else `main`, else `master`), which shows the merge that first carried the
+   commit into it, and `Merge pull request #N from …` names it. Local, costs a history walk,
+   reliable when it hits. When several pull requests land in one merge it names the one the merge
+   is for, where GitHub may name another. This step finds nothing when a `git pull` on the default
+   branch put the merge on a side line, and is skipped in a shallow clone, where the answer could be
+   wrong.
 4. **The API** — `GET /repos/{owner}/{repo}/commits/{sha}/pulls`. Authoritative, and the only
    one that needs the network, so it goes last.
 
-Which strategy answered is recorded and shown, because they are not equally trustworthy.
+Which strategy answered is recorded and shown, because they are not equally trustworthy. In a
+fork, a number found locally may belong to the repository it was forked from.
 
 The `Forge` trait returns a bare pull request *number* from the commit lookup rather than a
 whole `PullRequest`. The two halves have opposite caching properties: the mapping is often

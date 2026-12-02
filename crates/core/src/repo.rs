@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::git::Git;
+use crate::git::{Git, command_error};
 use crate::oid::Oid;
 
 /// Where `HEAD` points.
@@ -62,7 +62,8 @@ impl Repo {
             return Err(Error::NotARepository { path: from.to_path_buf() });
         }
         let git_dir = match lines.next().map(str::trim).filter(|d| !d.is_empty()) {
-            Some(dir) => root.join(dir),
+            // Git answers relative to where it was run, which need not be the root.
+            Some(dir) => std::path::absolute(start)?.join(dir),
             None => root.join(".git"),
         };
 
@@ -118,6 +119,29 @@ impl Repo {
         }
         let url = out.text().trim().to_owned();
         Ok((!url.is_empty()).then_some(url))
+    }
+
+    /// The commit at the tip of the default branch, or `None` when there is no telling which
+    /// branch that is.
+    pub(crate) fn default_branch_tip(&self) -> Result<Option<Oid>> {
+        const CANDIDATES: [&str; 3] =
+            ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"];
+
+        let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+        args.extend(CANDIDATES);
+        let out = self.git.try_run(&args)?;
+        if !out.success {
+            return Err(command_error(&args, &out));
+        }
+
+        let text = out.text();
+        // Patterns also match whole directories of refs, so `refs/heads/main/x` can show up here.
+        let tips: Vec<_> = text.lines().filter_map(|line| line.split_once(' ')).collect();
+        CANDIDATES
+            .iter()
+            .find_map(|name| tips.iter().find(|(refname, _)| refname == name))
+            .map(|(_, oid)| oid.parse())
+            .transpose()
     }
 
     /// Whether this is a shallow clone, in which case history stops before it really ends.

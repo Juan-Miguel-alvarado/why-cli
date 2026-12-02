@@ -27,13 +27,13 @@
 //!
 //! # Design
 //!
-//! * **Local first.** Everything in phase 1 comes from two `git` invocations. Network enrichment
-//!   is strictly additive and never required.
+//! * **Local first.** Everything comes from a fixed number of `git` invocations. Network
+//!   enrichment is strictly additive and never required.
 //! * **Degrade, don't abort.** [`Error`] is reserved for failures that make *any* answer
 //!   impossible. Everything else becomes a [`Note`] on the [`Explanation`], so partial results
 //!   still reach the user.
 //! * **Stable output.** [`Explanation`] is what `why --json` prints. Fields that later phases
-//!   populate ([`Entry::pull_request`], [`Entry::chain`]) already exist and are simply empty.
+//!   populate ([`Entry::chain`]) already exist and are simply empty.
 //! * **Honest about inference.** Anything derived rather than read carries its
 //!   [`Confidence`] or [`Provenance`].
 //!

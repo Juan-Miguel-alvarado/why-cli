@@ -67,11 +67,24 @@ impl TestRepo {
     /// Stages everything and commits, returning the new commit's full sha.
     pub fn commit(&mut self, message: &str) -> String {
         self.git(&["add", "-A"]);
+        self.run_dated(&["commit", "--quiet", "--allow-empty", "-m", message]);
+        self.head()
+    }
+
+    /// Merges branches into the current one, always creating a merge commit.
+    pub fn merge(&mut self, branches: &[&str], message: &str) {
+        let mut args = vec!["merge", "--quiet", "--no-ff", "-m", message];
+        args.extend(branches);
+        self.run_dated(&args);
+    }
+
+    /// Runs a git command that commits, one day later and as the current author.
+    fn run_dated(&mut self, args: &[&str]) {
         self.clock += DAY;
         let date = format!("{} +0000", self.clock);
         let (name, email) = self.author.clone();
         self.run(
-            &["commit", "--quiet", "--allow-empty", "-m", message],
+            args,
             &[
                 ("GIT_AUTHOR_NAME", name.as_str()),
                 ("GIT_AUTHOR_EMAIL", email.as_str()),
@@ -81,7 +94,6 @@ impl TestRepo {
                 ("GIT_COMMITTER_DATE", date.as_str()),
             ],
         );
-        self.head()
     }
 
     /// Writes a file and commits it in one step.

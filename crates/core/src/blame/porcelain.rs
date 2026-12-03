@@ -54,11 +54,16 @@ pub(crate) struct PorcelainCommit {
     pub(crate) boundary: bool,
 }
 
+/// A commit and the path a file had in it.
+pub(crate) type Version = (Oid, PathBuf);
+
 /// Everything a single blame invocation told us.
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
     pub(crate) lines: Vec<BlameLine>,
     pub(crate) commits: BTreeMap<Oid, PorcelainCommit>,
+    /// The version of a file that came before another one.
+    pub(crate) previous: BTreeMap<Version, Version>,
 }
 
 /// Parses porcelain blame output.
@@ -94,6 +99,9 @@ pub(crate) fn parse(text: &str, fallback_path: &Path) -> Result<Parsed> {
         }
 
         if let Some(filename) = meta.filename.take() {
+            if let Some(previous) = meta.previous.take() {
+                out.previous.insert((header.oid, filename.clone()), previous);
+            }
             filenames.insert(header.oid, filename);
         }
         if meta.has_commit_details() {
@@ -149,6 +157,7 @@ struct Metadata {
     summary: Option<String>,
     boundary: bool,
     filename: Option<PathBuf>,
+    previous: Option<Version>,
 }
 
 impl Metadata {
@@ -166,7 +175,12 @@ impl Metadata {
             "summary" => self.summary = Some(value.to_owned()),
             "boundary" => self.boundary = true,
             "filename" => self.filename = Some(PathBuf::from(value)),
-            // `previous`, and anything git adds in the future, is not needed here.
+            "previous" => {
+                self.previous = value
+                    .split_once(' ')
+                    .and_then(|(oid, path)| Some((oid.parse().ok()?, PathBuf::from(path))));
+            }
+            // Anything git adds in the future is not needed here.
             _ => {}
         }
     }

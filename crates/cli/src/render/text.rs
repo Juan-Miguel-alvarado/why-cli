@@ -5,7 +5,9 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anstyle::{AnsiColor, Color, Style};
-use why_core::{Entry, Explanation, LineRange, NoteLevel, Provenance, Span};
+use why_core::{
+    Confidence, Entry, Explanation, LineRange, Link, NoteLevel, Provenance, Reason, Span,
+};
 
 const DIM: Style = Style::new().dimmed();
 const BOLD: Style = Style::new().bold();
@@ -102,7 +104,33 @@ fn render_entry(
         let source = describe_provenance(pr.provenance);
         write!(out, "PR #{} {DIM}({source}) · {DIM:#}", pr.number)?;
     }
-    writeln!(out, "{DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))
+    writeln!(out, "{DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))?;
+    if !entry.chain.is_empty() {
+        writeln!(out, "  {DIM}looked past {}{DIM:#}", describe_chain(&entry.chain))?;
+    }
+    Ok(())
+}
+
+/// "formatting b2c1234 (likely) → renaming 9f1abcd (uncertain)", newest first.
+fn describe_chain(chain: &[Link]) -> String {
+    let links = chain.iter().map(|link| {
+        let reason = match link.reason {
+            Reason::Moved => "moving",
+            Reason::Whitespace => "spacing",
+            Reason::Formatting => "formatting",
+            Reason::Renamed => "renaming",
+            Reason::MarkedIgnorable => "ignored",
+            // Anything a future release adds.
+            _ => "change",
+        };
+        let confidence = match link.confidence {
+            Confidence::Certain => "certain",
+            Confidence::Likely => "likely",
+            _ => "uncertain",
+        };
+        format!("{reason} {} ({confidence})", link.commit.short(7))
+    });
+    links.collect::<Vec<_>>().join(" → ")
 }
 
 /// Where a pull request number came from, so the reader can judge how far to trust it.

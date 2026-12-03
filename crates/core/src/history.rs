@@ -1,8 +1,6 @@
 //! Following a line's history back through refactors.
 //!
-//! Phase 1 defines the vocabulary; the walk itself lands in phase 3. The types exist now so that
-//! `Entry::chain` is part of the `--json` schema from the first release rather than a breaking
-//! addition later.
+//! This is the vocabulary; see [`Options::deep`](crate::Options::deep) for the walk itself.
 
 use crate::oid::Oid;
 use crate::range::LineRange;

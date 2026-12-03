@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::blame::{self, BlameOptions, Span};
 use crate::commit::Commit;
+use crate::deep;
 use crate::error::Result;
 use crate::forge::{self, PullRequest};
 use crate::history::Link;
@@ -64,8 +65,7 @@ pub struct Entry {
     pub spans: Vec<Span>,
     /// The pull request that introduced it, when the local history names one.
     pub pull_request: Option<PullRequest>,
-    /// The trail of cosmetic commits walked past to get here. Always empty until `--deep`
-    /// (phase 3).
+    /// The trail of commits looked past to get here. Empty unless [`Options::deep`] is set.
     pub chain: Vec<Link>,
 }
 
@@ -117,7 +117,8 @@ impl Explanation {
 pub struct Options {
     /// How to attribute lines.
     pub blame: BlameOptions,
-    // Phase 2 adds forge configuration here; phase 3 adds the `--deep` budget.
+    /// Whether to follow lines back past commits that did not change what they mean.
+    pub deep: bool,
 }
 
 /// Explains why the targeted lines exist.
@@ -136,7 +137,7 @@ pub struct Options {
 /// ```
 pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explanation> {
     let history = forge::local::History::start(repo);
-    let blamed = blame::blame(repo, target, &options.blame)?;
+    let mut blamed = blame::blame(repo, target, &options.blame)?;
     let mut notes = Vec::new();
 
     if blamed.lines.is_empty() {
@@ -147,24 +148,25 @@ pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explan
         )));
     }
 
+    let origins = if options.deep {
+        deep::follow(repo, &mut blamed, &options.blame, &mut notes)
+    } else {
+        blamed.groups().into_iter().map(deep::Origin::from).collect()
+    };
+
     let mut entries = Vec::new();
-    for group in blamed.groups() {
-        let Some(commit) = blamed.commits.get(&group.commit) else {
+    for deep::Origin { commit: oid, spans, chain } in origins {
+        let Some(commit) = blamed.commits.get(&oid) else {
             // Cannot happen with well-formed blame output, but a missing commit degrades one
             // entry rather than the whole answer.
             notes.push(Note::warning(format!(
                 "commit {} could not be resolved; {} line(s) are unattributed",
-                group.commit.short(8),
-                group.line_count()
+                oid.short(8),
+                spans.iter().map(|s| s.current.len()).sum::<u32>()
             )));
             continue;
         };
-        entries.push(Entry {
-            commit: commit.clone(),
-            spans: group.spans,
-            pull_request: None,
-            chain: Vec::new(),
-        });
+        entries.push(Entry { commit: commit.clone(), spans, pull_request: None, chain });
     }
 
     forge::local::link(repo, history, &mut entries, &mut notes);

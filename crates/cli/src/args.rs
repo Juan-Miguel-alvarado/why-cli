@@ -19,8 +19,8 @@ use why_core::{BlameOptions, CopyDetection, IgnoreRevs, Options};
                   why src/auth.rs:42          one line\n  \
                   why src/auth.rs:42-58       a range\n  \
                   why src/auth.rs             the whole file, grouped by commit\n  \
-                  why src/auth.rs:42 --json   machine readable output\n\n\
-                  Refactor tracking (--deep) arrives in v0.3, the TUI in v0.4."
+                  why src/auth.rs:42 --json   machine readable output\n  \
+                  why src/auth.rs:42 --deep   look past reformatting and renames"
 )]
 pub struct Cli {
     /// What to explain: `path`, `path:LINE`, `path:START-END`, optionally `REV:path`.
@@ -46,6 +46,10 @@ pub struct Cli {
     /// Follow lines that moved between files. Repeat to search every file in the parent commit.
     #[arg(short = 'C', long, action = ArgAction::Count)]
     pub detect_copies: u8,
+
+    /// Follow lines back past commits that only moved, re-spaced, laid out or renamed them.
+    #[arg(short, long)]
+    pub deep: bool,
 
     /// Which commits to look past: `auto`, `none`, or a path to an ignore-revs file.
     ///
@@ -89,7 +93,10 @@ impl Cli {
             "none" => IgnoreRevs::None,
             path => IgnoreRevs::File(PathBuf::from(path)),
         };
-        Options { blame: BlameOptions { detect_moves: self.detect_moves, copies, ignore_revs } }
+        Options {
+            blame: BlameOptions { detect_moves: self.detect_moves, copies, ignore_revs },
+            deep: self.deep,
+        }
     }
 }
 
@@ -127,6 +134,6 @@ mod tests {
 
     #[test]
     fn rejects_unknown_flags() {
-        assert!(Cli::try_parse_from(["why", "--deep"]).is_err());
+        assert!(Cli::try_parse_from(["why", "--nonsense"]).is_err());
     }
 }

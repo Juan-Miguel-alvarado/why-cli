@@ -15,6 +15,7 @@ use crate::repo::Repo;
 use crate::target::Target;
 
 pub use porcelain::BlameLine;
+pub(crate) use porcelain::Version;
 
 /// How hard to look for lines that moved rather than being written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,6 +110,9 @@ pub struct Blame {
     ///
     /// Lines attributed to one of these may actually originate further back than we can see.
     pub boundary_commits: std::collections::BTreeSet<Oid>,
+    /// The version of a file that came before another one, for the versions lines came from.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) previous: BTreeMap<Version, Version>,
 }
 
 impl Blame {
@@ -183,7 +187,17 @@ pub fn blame(repo: &Repo, target: &Target, options: &BlameOptions) -> Result<Bla
         // commits reports that, instead of "HEAD does not name a commit".
         None => repo.head_oid()?,
     };
+    blame_at(repo, target, path, revision, options)
+}
 
+/// Blames a path, relative to the repository root, at a revision that is already resolved.
+pub(crate) fn blame_at(
+    repo: &Repo,
+    target: &Target,
+    path: PathBuf,
+    revision: Oid,
+    options: &BlameOptions,
+) -> Result<Blame> {
     let mut args: Vec<OsString> = vec!["blame".into()];
     let line_level = options.detect_moves || options.copies != CopyDetection::Off;
     // Porcelain only announces a filename the first time a commit appears, which is ambiguous once
@@ -263,7 +277,15 @@ pub fn blame(repo: &Repo, target: &Target, options: &BlameOptions) -> Result<Bla
     let file_lines =
         target.lines.is_none().then(|| parsed.lines.iter().map(|l| l.line).max().unwrap_or(0));
 
-    Ok(Blame { path, revision, file_lines, lines: parsed.lines, commits, boundary_commits })
+    Ok(Blame {
+        path,
+        revision,
+        file_lines,
+        lines: parsed.lines,
+        commits,
+        boundary_commits,
+        previous: parsed.previous,
+    })
 }
 
 /// Turns git's diagnostics into the specific error the caller can act on.
@@ -346,6 +368,7 @@ mod tests {
             lines,
             commits: commits.into_iter().map(|c| (c.oid, c)).collect::<BTreeMap<_, _>>(),
             boundary_commits: std::collections::BTreeSet::new(),
+            previous: BTreeMap::new(),
         }
     }
 

@@ -43,6 +43,7 @@
 
 mod blame;
 mod commit;
+mod deep;
 mod error;
 mod explain;
 pub mod forge;

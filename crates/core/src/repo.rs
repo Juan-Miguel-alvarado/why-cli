@@ -113,6 +113,11 @@ impl Repo {
         out.text().trim().parse()
     }
 
+    /// The contents of a file, whose path is relative to the repository root, in a commit.
+    pub fn file_at(&self, commit: &Oid, path: &Path) -> Result<String> {
+        self.git.run_text(&["cat-file", "blob", &blob_name(commit, path)])
+    }
+
     /// The URL of a remote, or `None` when the remote is not configured.
     ///
     /// A repository with no remotes is perfectly normal, so this is not an error.
@@ -190,4 +195,11 @@ impl Repo {
     pub(crate) fn git(&self) -> &Git {
         &self.git
     }
+}
+
+/// What git calls a file in a commit.
+pub(crate) fn blob_name(commit: &Oid, path: &Path) -> String {
+    // Git separates directories the same way everywhere.
+    let path = path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    format!("{commit}:{path}")
 }

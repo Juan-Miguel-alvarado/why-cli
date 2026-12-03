@@ -42,6 +42,9 @@ why HEAD~20:src/auth.rs:42   # as it was twenty commits ago
 | `-C`, `--detect-copies` | Follow lines that moved between files (repeat for a wider search) |
 | `--ignore-revs <auto\|none\|FILE>` | Which commits to look past; `auto` uses `.git-blame-ignore-revs` |
 
+The text output mentions where lines came from only when that was another file, and cuts long
+lists of lines short. `--json` has every number.
+
 ### Scripting
 
 `why --json` prints a versioned document. `schema_version` is bumped only for changes that
@@ -103,13 +106,19 @@ author, email, timestamp, timezone and summary of every commit involved. A secon
 at once — via stdin, so a file with hundreds of contributing commits cannot overflow the
 command line length limit on Windows.
 
-Those two do the heavy lifting. A few cheap calls around them find the repository, the revision
-and the configuration. Finding pull requests adds at most four more: one to find the default
-branch, one to read the shape of its history, and one for the titles of the merges that matter.
-When a single commit needs the history, a fourth reads only the part since that commit, and
-whichever reading arrives first is used. The history is read while blame runs, so waiting for both
-costs little more than waiting for the slower one, and it is abandoned when every commit's message
-already named a pull request. A reading that fails is retried once. The total never depends on the number of commits.
+Those two do the heavy lifting. A few cheap calls around them find the repository and the
+revision. Finding pull requests adds at most four more, or five when a reading fails and is
+retried:
+
+1. Find the default branch.
+2. Read the shape of its history. This runs while blame does, so waiting for both costs little more
+   than waiting for the slower one. It is stopped when no commit turns out to need it.
+3. When a single commit needs it, also read only the part since that commit. Whichever reading
+   arrives first is used.
+4. Read the titles of the merges that matter.
+
+The total never depends on the number of commits. In a repository with a very long history, step 2
+is what takes longest; `git commit-graph write --reachable` makes git read it several times faster.
 
 ### Honouring `.git-blame-ignore-revs` by default
 

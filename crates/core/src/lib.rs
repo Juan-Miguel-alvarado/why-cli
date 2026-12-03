@@ -49,6 +49,7 @@ pub mod forge;
 mod git;
 pub mod history;
 mod oid;
+mod race;
 mod range;
 mod repo;
 mod target;

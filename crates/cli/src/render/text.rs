@@ -1,10 +1,11 @@
 //! Human readable output.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
 use anstyle::{AnsiColor, Color, Style};
-use why_core::{Entry, Explanation, NoteLevel, Provenance, Span};
+use why_core::{Entry, Explanation, LineRange, NoteLevel, Provenance, Span};
 
 const DIM: Style = Style::new().dimmed();
 const BOLD: Style = Style::new().bold();
@@ -32,7 +33,8 @@ pub fn render(out: &mut impl Write, explanation: &Explanation, width: usize) -> 
 
     writeln!(
         out,
-        "{BOLD}{target}{BOLD:#} {DIM}·{DIM:#} {} {DIM}·{DIM:#} {}",
+        "{BOLD}{}{BOLD:#} {DIM}·{DIM:#} {} {DIM}·{DIM:#} {}",
+        printable(&target.to_string()),
         plural(commits, "commit", "commits"),
         plural(authors, "author", "authors"),
     )?;
@@ -50,9 +52,11 @@ pub fn render(out: &mut impl Write, explanation: &Explanation, width: usize) -> 
         writeln!(out)?;
         for note in &explanation.notes {
             match note.level {
-                NoteLevel::Warning => writeln!(out, "{WARN}!{WARN:#} {}", note.message)?,
+                NoteLevel::Warning => {
+                    writeln!(out, "{WARN}!{WARN:#} {}", printable(&note.message))?;
+                }
                 // Info, and anything a future release adds: informational until proven otherwise.
-                _ => writeln!(out, "{DIM}· {}{DIM:#}", note.message)?,
+                _ => writeln!(out, "{DIM}· {}{DIM:#}", printable(&note.message))?,
             }
         }
     }
@@ -70,7 +74,7 @@ fn render_entry(
     let bullet = Style::new().fg_color(Some(Color::Ansi(BULLETS[index % BULLETS.len()])));
     let sha = entry.commit.oid.short(7);
     let when = relative_time(entry.commit.author.timestamp);
-    let right = format!("{} · {when}", entry.commit.author.name);
+    let right = format!("{} · {when}", printable(&entry.commit.author.name));
 
     // "● a3f8c21  " — the visible prefix before the summary starts.
     let prefix_width = 2 + sha.chars().count() + 2;
@@ -93,50 +97,86 @@ fn render_entry(
         writeln!(out, "  {DIM}{right}{DIM:#}")?;
     }
 
-    writeln!(out, "  {DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))?;
+    write!(out, "  ")?;
     if let Some(pr) = &entry.pull_request {
-        writeln!(out, "  PR #{} {DIM}· {}{DIM:#}", pr.number, describe_provenance(pr.provenance))?;
+        let source = describe_provenance(pr.provenance);
+        write!(out, "PR #{} {DIM}({source}) · {DIM:#}", pr.number)?;
     }
-    Ok(())
+    writeln!(out, "{DIM}{}{DIM:#}", describe_spans(&entry.spans, blamed))
 }
 
 /// Where a pull request number came from, so the reader can judge how far to trust it.
 fn describe_provenance(provenance: Provenance) -> &'static str {
     match provenance {
-        Provenance::SquashSuffix => "from the commit title",
-        Provenance::Trailer => "from the commit message",
-        Provenance::MergeCommit => "from the merge commit",
-        Provenance::Api => "from the forge",
+        Provenance::SquashSuffix => "commit title",
+        Provenance::Trailer => "commit message",
+        Provenance::MergeCommit => "merge commit",
+        Provenance::Api => "forge",
         // Anything a future release adds.
         _ => "source unknown",
     }
 }
 
-/// "lines 42-51" plus, when the lines were somewhere else at the time, where they came from.
+/// "lines 42-51" plus, when the lines were in another file at the time, which one.
 ///
-/// `blamed` is the file being explained. Comparing against it — rather than against the group's
-/// own first span — is what surfaces a whole group that arrived from a renamed or split file,
-/// which is precisely the case worth reporting.
+/// Lines that only shifted within the file are not worth a reader's attention; `--json` has the
+/// exact numbers. `blamed` is the file being explained. Comparing against it — rather than against
+/// the group's own first span — is what surfaces a whole group that arrived from a renamed or split
+/// file, which is precisely the case worth reporting.
 fn describe_spans(spans: &[Span], blamed: &Path) -> String {
-    let here = spans.iter().map(|s| s.current.to_string()).collect::<Vec<_>>().join(", ");
-    let label = if spans.len() == 1 && spans[0].current.len() == 1 { "line" } else { "lines" };
+    let here: Vec<LineRange> = spans.iter().map(|s| s.current).collect();
+    let label = if here.iter().map(LineRange::len).sum::<u32>() == 1 { "line" } else { "lines" };
 
-    let moved: Vec<String> = spans
-        .iter()
-        .filter(|s| s.original != s.current || s.original_path != blamed)
-        .map(|s| format!("{}:{}", s.original_path.display(), s.original))
+    let mut elsewhere: BTreeMap<&Path, Vec<LineRange>> = BTreeMap::new();
+    for span in spans.iter().filter(|s| s.original_path != blamed) {
+        elsewhere.entry(&span.original_path).or_default().push(span.original);
+    }
+    let was: Vec<String> = elsewhere
+        .into_iter()
+        .map(|(path, ranges)| {
+            format!("{}:{}", printable(&path.to_string_lossy()), list_ranges(ranges))
+        })
         .collect();
 
-    if moved.is_empty() {
+    let here = list_ranges(here);
+    if was.is_empty() {
         format!("{label} {here}")
     } else {
-        format!("{label} {here} — was {}", moved.join(", "))
+        format!("{label} {here} — was {}", was.join("; "))
     }
 }
 
+/// "1-6, 9, 12-14", joining ranges that touch and stopping before the list gets out of hand.
+fn list_ranges(mut ranges: Vec<LineRange>) -> String {
+    const SHOWN: usize = 8;
+
+    ranges.sort_by_key(|r| r.start);
+    let mut joined: Vec<LineRange> = Vec::new();
+    for range in ranges {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end.saturating_add(1) => {
+                last.end = last.end.max(range.end);
+            }
+            _ => joined.push(range),
+        }
+    }
+
+    let mut parts: Vec<String> = joined.iter().take(SHOWN).map(ToString::to_string).collect();
+    if joined.len() > SHOWN {
+        parts.push(format!("+{} more", joined.len() - SHOWN));
+    }
+    parts.join(", ")
+}
+
+/// Replaces control characters, so that a commit message cannot drive the reader's terminal.
+fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+}
+
 fn truncate(text: &str, max: usize) -> String {
+    let text = printable(text);
     if text.chars().count() <= max {
-        return text.to_owned();
+        return text;
     }
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
@@ -188,7 +228,7 @@ mod tests {
         Signature, Span, Target,
     };
 
-    use super::{describe_spans, humanize, render, truncate};
+    use super::{describe_spans, humanize, list_ranges, render, truncate};
 
     fn span(current: (u32, u32), original: (u32, u32), path: &str) -> Span {
         Span {
@@ -217,6 +257,8 @@ mod tests {
             describe_spans(&[span((42, 51), (12, 21), "old.rs")], here),
             "lines 42-51 — was old.rs:12-21"
         );
+        let shifted = [span((42, 51), (12, 21), "a.rs")];
+        assert_eq!(describe_spans(&shifted, here), "lines 42-51", "same file, other lines");
     }
 
     #[test]
@@ -227,7 +269,40 @@ mod tests {
         let spans = [span((1, 3), (1, 3), "src/auth.rs"), span((5, 6), (5, 6), "src/auth.rs")];
         assert_eq!(
             describe_spans(&spans, Path::new("src/session.rs")),
-            "lines 1-3, 5-6 — was src/auth.rs:1-3, src/auth.rs:5-6"
+            "lines 1-3, 5-6 — was src/auth.rs:1-3, 5-6"
+        );
+    }
+
+    #[test]
+    fn lines_that_touch_are_one_range_however_they_moved() {
+        let spans = [span((22, 23), (20, 21), "a.rs"), span((24, 24), (23, 23), "a.rs")];
+        assert_eq!(describe_spans(&spans, Path::new("a.rs")), "lines 22-24");
+    }
+
+    #[test]
+    fn long_lists_of_lines_are_cut_short() {
+        let every_other = |count| (0..count).map(|n| LineRange::new(n * 2 + 1, n * 2 + 1).unwrap());
+        assert_eq!(list_ranges(every_other(8).collect()), "1, 3, 5, 7, 9, 11, 13, 15");
+        assert_eq!(list_ranges(every_other(10).collect()), "1, 3, 5, 7, 9, 11, 13, 15, +2 more");
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        assert_eq!(truncate("red \u{1b}[31m", 40), "red \u{fffd}[31m");
+        let spans = [span((1, 1), (1, 1), "o\u{1b}ld.rs")];
+        assert_eq!(describe_spans(&spans, Path::new("a.rs")), "line 1 — was o\u{fffd}ld.rs:1");
+    }
+
+    #[test]
+    fn several_old_files_are_listed_once_each() {
+        let spans = [
+            span((1, 2), (8, 9), "one.rs"),
+            span((3, 3), (5, 5), "two.rs"),
+            span((7, 7), (20, 20), "one.rs"),
+        ];
+        assert_eq!(
+            describe_spans(&spans, Path::new("a.rs")),
+            "lines 1-3, 7 — was one.rs:8-9, 20; two.rs:5"
         );
     }
 
@@ -294,9 +369,9 @@ mod tests {
         };
 
         for (provenance, how) in [
-            (Provenance::SquashSuffix, "PR #12 · from the commit title"),
-            (Provenance::Trailer, "PR #12 · from the commit message"),
-            (Provenance::MergeCommit, "PR #12 · from the merge commit"),
+            (Provenance::SquashSuffix, "PR #12 (commit title) · line 1"),
+            (Provenance::Trailer, "PR #12 (commit message) · line 1"),
+            (Provenance::MergeCommit, "PR #12 (merge commit) · line 1"),
         ] {
             assert!(shown(Some(PullRequest::unresolved(12, provenance))).contains(how));
         }

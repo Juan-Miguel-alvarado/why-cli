@@ -47,7 +47,6 @@ impl Repo {
             return Err(Error::NotARepository { path: from.to_path_buf() });
         }
 
-        Git::ensure_available(start)?;
         let git = Git::new(start);
         // Both facts in one invocation: discovery must not cost more processes than it has to.
         let out = git.try_run(&["rev-parse", "--show-toplevel", "--git-common-dir"])?;
@@ -82,11 +81,7 @@ impl Repo {
 
     /// Where `HEAD` points, tolerating a detached `HEAD`.
     pub fn head(&self) -> Result<Head> {
-        let out = self.git.try_run(&["rev-parse", "--verify", "HEAD"])?;
-        if !out.success {
-            return Err(Error::UnbornHead);
-        }
-        let oid: Oid = out.text().trim().parse()?;
+        let oid = self.head_oid()?;
 
         // Exits non-zero (rather than failing) when HEAD is detached.
         let branch = self.git.try_run(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
@@ -94,6 +89,15 @@ impl Repo {
             branch.success.then(|| branch.text().trim().to_owned()).filter(|b| !b.is_empty());
 
         Ok(Head { oid, branch })
+    }
+
+    /// The commit `HEAD` resolves to, for when the branch does not matter.
+    pub(crate) fn head_oid(&self) -> Result<Oid> {
+        let out = self.git.try_run(&["rev-parse", "--verify", "HEAD"])?;
+        if !out.success {
+            return Err(Error::UnbornHead);
+        }
+        out.text().trim().parse()
     }
 
     /// Resolves any revision expression to the commit it names.
@@ -174,13 +178,13 @@ impl Repo {
     /// Only consulted when the user has not configured `blame.ignoreRevsFile` themselves, which
     /// git already honours on our behalf.
     pub(crate) fn default_ignore_revs(&self) -> Option<PathBuf> {
-        let configured =
-            self.git.try_run(&["config", "--get", "blame.ignoreRevsFile"]).is_ok_and(|o| o.success);
-        if configured {
+        let path = self.root.join(".git-blame-ignore-revs");
+        if !path.is_file() {
             return None;
         }
-        let path = self.root.join(".git-blame-ignore-revs");
-        path.is_file().then_some(path)
+        let configured =
+            self.git.try_run(&["config", "--get", "blame.ignoreRevsFile"]).is_ok_and(|o| o.success);
+        (!configured).then_some(path)
     }
 
     pub(crate) fn git(&self) -> &Git {

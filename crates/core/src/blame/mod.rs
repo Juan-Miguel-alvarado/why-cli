@@ -179,9 +179,9 @@ pub fn blame(repo: &Repo, target: &Target, options: &BlameOptions) -> Result<Bla
     let path = repo.relative_path(&target.path)?;
     let revision = match &target.rev {
         Some(rev) => repo.resolve(rev)?,
-        // Going through `head()` rather than `resolve("HEAD")` so that a repository with no
+        // Going through `head_oid()` rather than `resolve("HEAD")` so that a repository with no
         // commits reports that, instead of "HEAD does not name a commit".
-        None => repo.head()?.oid,
+        None => repo.head_oid()?,
     };
 
     let mut args: Vec<OsString> = vec!["blame".into()];

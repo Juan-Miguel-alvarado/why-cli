@@ -86,6 +86,10 @@ pub enum Error {
         detail: String,
     },
 
+    /// A forge could not be asked, or did not answer.
+    #[error("{0}")]
+    Forge(String),
+
     /// An I/O error unrelated to running git.
     #[error(transparent)]
     Io(#[from] std::io::Error),

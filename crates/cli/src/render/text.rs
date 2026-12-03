@@ -6,7 +6,8 @@ use std::path::Path;
 
 use anstyle::{AnsiColor, Color, Style};
 use why_core::{
-    Confidence, Entry, Explanation, LineRange, Link, NoteLevel, Provenance, Reason, Span,
+    Confidence, Entry, Explanation, LineRange, Link, NoteLevel, Provenance, PullRequest, Reason,
+    Span,
 };
 
 const DIM: Style = Style::new().dimmed();
@@ -108,7 +109,76 @@ fn render_entry(
     if !entry.chain.is_empty() {
         writeln!(out, "  {DIM}looked past {}{DIM:#}", describe_chain(&entry.chain))?;
     }
+    if let Some(pr) = entry.pull_request.as_ref().filter(|pr| pr.is_enriched()) {
+        render_discussion(out, pr, width)?;
+    }
     Ok(())
+}
+
+/// What was said about a change: the description, the issues it closed and the review.
+fn render_discussion(out: &mut impl Write, pr: &PullRequest, width: usize) -> io::Result<()> {
+    const BAR: &str = "  │ ";
+    const LINES: usize = 4;
+    const COMMENTS: usize = 3;
+
+    let room = width.saturating_sub(BAR.chars().count()).max(20);
+    let title = truncate(pr.title.as_deref().unwrap_or_default(), room);
+    writeln!(out, "{DIM}{BAR}{DIM:#}{title}")?;
+    let body = wrap(&first_paragraph(pr.body.as_deref().unwrap_or_default()), room);
+    for line in body.iter().take(LINES) {
+        writeln!(out, "{DIM}{BAR}{line}{DIM:#}")?;
+    }
+    if body.len() > LINES {
+        writeln!(out, "{DIM}{BAR}…{DIM:#}")?;
+    }
+    for issue in &pr.closes {
+        let title = issue.title.as_deref().unwrap_or_default();
+        let line = truncate(&format!("closes #{} {title}", issue.number), room);
+        writeln!(out, "{DIM}{BAR}{DIM:#}{line}")?;
+    }
+    for comment in pr.review_comments.iter().take(COMMENTS) {
+        let said = format!("{}: {}", comment.author, first_paragraph(&comment.body));
+        writeln!(out, "{DIM}{BAR}{}{DIM:#}", truncate(&said, room))?;
+    }
+    if pr.review_comments.len() > COMMENTS {
+        let more = pr.review_comments.len() - COMMENTS;
+        writeln!(out, "{DIM}{BAR}+{}{DIM:#}", plural(more, "more comment", "more comments"))?;
+    }
+    if let Some(url) = &pr.url {
+        writeln!(out, "{DIM}{BAR}{}{DIM:#}", printable(url))?;
+    }
+    Ok(())
+}
+
+/// The first paragraph that says something, on one line. Skips the headings and hidden hints that
+/// pull request templates are made of.
+fn first_paragraph(markdown: &str) -> String {
+    let mut visible = String::new();
+    let mut rest = markdown;
+    while let Some((before, hidden)) = rest.split_once("<!--") {
+        visible.push_str(before);
+        rest = hidden.split_once("-->").map_or("", |(_, after)| after);
+    }
+    visible.push_str(rest);
+
+    let spoken = visible.lines().map(str::trim).skip_while(|l| l.is_empty() || l.starts_with('#'));
+    spoken.take_while(|l| !l.is_empty() && !l.starts_with('#')).collect::<Vec<_>>().join(" ")
+}
+
+/// Breaks text into lines that fit, between words where possible.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in printable(text).split_whitespace() {
+        let word = truncate(word, width);
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(&word);
+            }
+            _ => lines.push(word),
+        }
+    }
+    lines
 }
 
 /// "formatting b2c1234 (likely) → renaming 9f1abcd (uncertain)", newest first.
@@ -256,7 +326,7 @@ mod tests {
         Signature, Span, Target,
     };
 
-    use super::{describe_spans, humanize, list_ranges, render, truncate};
+    use super::{describe_spans, first_paragraph, humanize, list_ranges, render, truncate, wrap};
 
     fn span(current: (u32, u32), original: (u32, u32), path: &str) -> Span {
         Span {
@@ -319,6 +389,21 @@ mod tests {
         assert_eq!(truncate("red \u{1b}[31m", 40), "red \u{fffd}[31m");
         let spans = [span((1, 1), (1, 1), "o\u{1b}ld.rs")];
         assert_eq!(describe_spans(&spans, Path::new("a.rs")), "line 1 — was o\u{fffd}ld.rs:1");
+    }
+
+    #[test]
+    fn the_first_paragraph_is_what_someone_wrote() {
+        let body = "<!-- Read this first -->\r\n## Why\r\n\r\nIt broke\r\nat night.\r\n\r\nMore.";
+        assert_eq!(first_paragraph(body), "It broke at night.");
+        assert_eq!(first_paragraph("<!-- never closed"), "");
+        assert_eq!(first_paragraph("## Only a heading"), "");
+    }
+
+    #[test]
+    fn text_is_wrapped_between_words() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("unbreakable", 5), ["unbr…"]);
+        assert_eq!(wrap("", 5), [""; 0]);
     }
 
     #[test]

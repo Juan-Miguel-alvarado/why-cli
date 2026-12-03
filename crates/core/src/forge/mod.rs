@@ -1,13 +1,18 @@
 //! The hosting platform a repository lives on.
 //!
-//! Pull request numbers are found locally; nothing talks to a forge yet: `why` is deliberately
-//! useful with no network and no configuration, and forge enrichment is strictly an upgrade on top
-//! of that. Defining the types now keeps the `--json` schema stable from the first release, so the
-//! fields below are always present — merely empty until there is something to put in them.
+//! Pull request numbers are found locally: `why` is deliberately useful with no network and no
+//! configuration. Asking a forge for more is strictly an upgrade on top of that, and only happens
+//! on request. The fields below are always present, and merely empty until something fills them.
 //!
 //! In a fork, a locally found number may belong to the repository it was forked from.
 
+#[cfg(feature = "github")]
+pub(crate) mod enrich;
+#[cfg(feature = "github")]
+pub(crate) mod github;
 pub(crate) mod local;
+
+use std::collections::BTreeMap;
 
 use crate::error::Result;
 use crate::oid::Oid;
@@ -47,6 +52,8 @@ pub struct PullRequest {
     pub number: u64,
     /// How the link to this pull request was established.
     pub provenance: Provenance,
+    /// Whether it was merged; `None` when that is not known.
+    pub merged: Option<bool>,
     /// Title, when it could be fetched.
     pub title: Option<String>,
     /// Description body, when it could be fetched.
@@ -65,6 +72,7 @@ impl PullRequest {
         Self {
             number,
             provenance,
+            merged: None,
             title: None,
             body: None,
             url: None,
@@ -113,18 +121,13 @@ pub struct Issue {
 
 /// A code hosting platform.
 ///
-/// The commit-to-pull-request lookup returns a bare number rather than a whole [`PullRequest`]
-/// because the two halves have opposite caching properties: the mapping can often be derived
-/// locally for free, while the pull request body can only come from the network but is immutable
-/// once merged and so can be cached forever. Keeping them apart means a cached pull request never
-/// needs a request to find it again.
-pub trait Forge: Send + Sync {
-    /// Finds the pull request number that introduced a commit, if there is one.
-    fn pull_request_for_commit(&self, sha: &Oid) -> Result<Option<u64>>;
+/// Both questions take everything there is to ask at once, because each trip over the network
+/// costs about as much as a hundred answers do.
+pub trait Forge {
+    /// Fetches pull requests in full. Numbers that are not pull requests are left out.
+    fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>>;
 
-    /// Fetches a pull request in full.
-    fn pull_request(&self, number: u64) -> Result<PullRequest>;
-
-    /// Fetches an issue in full.
-    fn issue(&self, number: u64) -> Result<Issue>;
+    /// Finds the numbers of the pull requests that introduced commits. Commits without one are
+    /// left out.
+    fn numbers_for_commits(&self, commits: &[Oid]) -> Result<BTreeMap<Oid, u64>>;
 }

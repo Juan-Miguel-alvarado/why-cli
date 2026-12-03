@@ -6,6 +6,8 @@ use clap::{ArgAction, Parser, ValueEnum};
 use why_core::{BlameOptions, CopyDetection, IgnoreRevs, Options};
 
 /// git blame that answers *why*, not just *who*.
+// Each is a flag of its own, not a state that could be an enum.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Parser)]
 #[command(
     name = "why",
@@ -13,14 +15,15 @@ use why_core::{BlameOptions, CopyDetection, IgnoreRevs, Options};
     about,
     long_about = "Point why at some lines and it tells you the story behind them: the commit, the \
                   pull request that carried it, and the issue it closed.\n\n\
-                  Everything why prints in this release comes from your local clone — no network, \
-                  no token, no configuration.",
+                  Everything comes from your local clone — no network, no token, no configuration — \
+                  unless you ask for --online.",
     after_help = "EXAMPLES:\n  \
                   why src/auth.rs:42          one line\n  \
                   why src/auth.rs:42-58       a range\n  \
                   why src/auth.rs             the whole file, grouped by commit\n  \
                   why src/auth.rs:42 --json   machine readable output\n  \
-                  why src/auth.rs:42 --deep   look past reformatting and renames"
+                  why src/auth.rs:42 --deep   look past reformatting and renames\n  \
+                  why src/auth.rs:42 --online what was said about it on GitHub"
 )]
 pub struct Cli {
     /// What to explain: `path`, `path:LINE`, `path:START-END`, optionally `REV:path`.
@@ -50,6 +53,10 @@ pub struct Cli {
     /// Follow lines back past commits that only moved, re-spaced, laid out or renamed them.
     #[arg(short, long)]
     pub deep: bool,
+
+    /// Ask GitHub, through `gh`, for pull request descriptions, review comments and issues.
+    #[arg(short, long)]
+    pub online: bool,
 
     /// Which commits to look past: `auto`, `none`, or a path to an ignore-revs file.
     ///
@@ -96,6 +103,7 @@ impl Cli {
         Options {
             blame: BlameOptions { detect_moves: self.detect_moves, copies, ignore_revs },
             deep: self.deep,
+            online: self.online,
         }
     }
 }

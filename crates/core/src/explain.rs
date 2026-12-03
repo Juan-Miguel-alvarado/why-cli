@@ -119,11 +119,15 @@ pub struct Options {
     pub blame: BlameOptions,
     /// Whether to follow lines back past commits that did not change what they mean.
     pub deep: bool,
+    /// Whether to ask GitHub about pull requests. This is the only thing that uses the network.
+    #[cfg(feature = "github")]
+    pub online: bool,
 }
 
 /// Explains why the targeted lines exist.
 ///
-/// Answers entirely from local git data: no network, no configuration, no credentials.
+/// Answers from local git data, with no network, configuration or credentials, unless
+/// [`Options::online`] asks for more.
 ///
 /// ```no_run
 /// # use why_core::{explain, Options, Repo, Target};
@@ -170,6 +174,16 @@ pub fn explain(repo: &Repo, target: &Target, options: &Options) -> Result<Explan
     }
 
     forge::local::link(repo, history, &mut entries, &mut notes);
+
+    #[cfg(feature = "github")]
+    if options.online && !entries.is_empty() {
+        match forge::github::for_repo(repo) {
+            Ok(github) => forge::enrich::enrich(&*github, &mut entries, &mut notes),
+            Err(error) => {
+                notes.push(Note::warning(format!("pull request details are missing: {error}")));
+            }
+        }
+    }
 
     // Git marks a commit it could not walk past as a boundary. For a root commit that is simply
     // the truth; in a shallow clone it means the trail does not end where it appears to, and

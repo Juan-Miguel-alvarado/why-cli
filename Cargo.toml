@@ -17,6 +17,7 @@ anstream = "1.0"
 anstyle = "1.0"
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 jiff = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

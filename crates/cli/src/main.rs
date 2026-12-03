@@ -2,6 +2,7 @@
 
 mod args;
 mod render;
+mod tui;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,8 +39,7 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), Error> {
     let Some(spec) = cli.target.as_deref() else {
-        // The TUI lands in phase 4. Until then, showing the user what the tool can do beats an
-        // error telling them what it cannot.
+        // Showing the user what the tool can do beats an error telling them what is missing.
         let mut stdout = anstream::stdout();
         let _ = Cli::command().print_help();
         let _ = writeln!(stdout);
@@ -52,6 +52,9 @@ fn run(cli: &Cli) -> Result<(), Error> {
     }
 
     let repo = Repo::discover(search_root(&target.path))?;
+    if cli.tui {
+        return tui::run(repo, &target, cli.engine_options());
+    }
     let explanation = explain(&repo, &target, &cli.engine_options())?;
 
     let mut stdout = anstream::stdout().lock();

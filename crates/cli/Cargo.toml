@@ -19,8 +19,12 @@ anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 serde_json.workspace = true
 terminal_size.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -23,7 +23,8 @@ use why_core::{BlameOptions, CopyDetection, IgnoreRevs, Options};
                   why src/auth.rs             the whole file, grouped by commit\n  \
                   why src/auth.rs:42 --json   machine readable output\n  \
                   why src/auth.rs:42 --deep   look past reformatting and renames\n  \
-                  why src/auth.rs:42 --online what was said about it on GitHub"
+                  why src/auth.rs:42 --online what was said about it on GitHub\n  \
+                  why src/auth.rs --tui       browse the file and its history"
 )]
 pub struct Cli {
     /// What to explain: `path`, `path:LINE`, `path:START-END`, optionally `REV:path`.
@@ -37,6 +38,10 @@ pub struct Cli {
     /// Print the full explanation as JSON.
     #[arg(short, long)]
     pub json: bool,
+
+    /// Browse the file and its history side by side.
+    #[arg(short, long, requires = "target", conflicts_with = "json")]
+    pub tui: bool,
 
     /// When to colourise output.
     #[arg(long, value_name = "WHEN", default_value = "auto")]
@@ -138,6 +143,13 @@ mod tests {
         assert_eq!(parse(&["f"]).engine_options().blame.ignore_revs, IgnoreRevs::Auto);
         let none = parse(&["f", "--ignore-revs", "none"]).engine_options();
         assert_eq!(none.blame.ignore_revs, IgnoreRevs::None);
+    }
+
+    #[test]
+    fn the_tui_needs_a_file_and_a_screen() {
+        assert!(parse(&["f", "--tui"]).tui);
+        assert!(Cli::try_parse_from(["why", "--tui"]).is_err());
+        assert!(Cli::try_parse_from(["why", "f", "--tui", "--json"]).is_err());
     }
 
     #[test]

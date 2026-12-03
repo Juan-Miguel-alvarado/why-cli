@@ -21,7 +21,8 @@ Or grab a prebuilt binary for Linux, macOS or Windows from the
 ships with a SHA-256 checksum, and `SHA256SUMS` covers the whole set.
 
 `why` needs `git` on your `PATH`. It needs nothing else — no token, no config file, no
-network.
+network. Only `--online` uses the network, through [`gh`](https://cli.github.com), which has to be
+installed and signed in.
 
 ## Use
 
@@ -31,11 +32,17 @@ why src/auth.rs:42-58        # a range (git's `42,58` works too)
 why src/auth.rs              # the whole file, grouped by commit
 why src/auth.rs:42 --json    # machine readable
 why HEAD~20:src/auth.rs:42   # as it was twenty commits ago
+why src/auth.rs:42 --deep    # look past formatting, moves and renames
+why src/auth.rs:42 --online  # add what was said about it on GitHub
+why src/auth.rs --tui        # browse the file and its history
 ```
 
 | Flag | What it does |
 | --- | --- |
 | `-r`, `--rev <REV>` | Blame at a revision instead of the working tree |
+| `-d`, `--deep` | Follow lines back past commits that did not change what they mean |
+| `-o`, `--online` | Ask GitHub for pull request descriptions, reviews and issues |
+| `-t`, `--tui` | Browse the file and its history side by side |
 | `-j`, `--json` | Print the whole explanation as JSON |
 | `--color <auto\|always\|never>` | Colour control; `NO_COLOR` is honoured |
 | `-M`, `--detect-moves` | Follow lines that moved within a file |
@@ -48,8 +55,8 @@ lists of lines short. `--json` has every number.
 ### Scripting
 
 `why --json` prints a versioned document. `schema_version` is bumped only for changes that
-would break a consumer — new fields do not count, which is why `chain` already exists and is
-simply empty until the feature that fills it ships. `pull_request` is `null` when none was found.
+would break a consumer — new fields do not count, which is why `chain` always exists and is
+simply empty without `--deep`. `pull_request` is `null` when none was found.
 
 ```sh
 why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summary)"'
@@ -57,15 +64,16 @@ why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summ
 
 ## What works today
 
-This is the local core. Everything it prints comes from your clone.
-
 - [x] Line, range and whole-file attribution, grouped by commit
 - [x] Move and copy detection, and `.git-blame-ignore-revs`
 - [x] Coloured text output and `--json`
 - [x] Pull request numbers, found in the local history
-- [ ] **v0.2** — pull request descriptions, review comments and linked issues from GitHub
-- [ ] **v0.3** — `--deep`: following a line back through refactors
-- [ ] **v0.4** — a TUI for browsing a file and its history side by side
+- [x] `--online` — pull request descriptions, review comments and linked issues from GitHub
+- [x] `--deep` — following a line back through refactors
+- [x] `--tui` — browsing a file and its history side by side
+
+In the browser: `↑` `↓` move, `n` `p` jump between changes, `Enter` shows the file before the commit
+that wrote the line, `←` comes back, `q` leaves.
 
 ---
 
@@ -130,9 +138,9 @@ default) picks it up without being asked; `--ignore-revs none` turns it off.
 
 This also removes a large slice of the v0.3 problem before any inference is involved.
 
-### Resolving a commit to a pull request (v0.2)
+### Resolving a commit to a pull request
 
-Four strategies, cheapest first, stopping at the first hit. The first three work today:
+Four strategies, cheapest first, stopping at the first hit:
 
 1. **Squash suffix** — the summary ends in `(#123)`, which is what GitHub's squash merge
    writes by default. Free, and reliable, although some projects write issue numbers that way.
@@ -145,19 +153,25 @@ Four strategies, cheapest first, stopping at the first hit. The first three work
    is for, where GitHub may name another. This step finds nothing when a `git pull` on the default
    branch put the merge on a side line, and is skipped in a shallow clone, where the answer could be
    wrong.
-4. **The API** — `GET /repos/{owner}/{repo}/commits/{sha}/pulls`. Authoritative, and the only
-   one that needs the network, so it goes last.
+4. **The API** — GitHub is asked which merged pull request a commit came from. Authoritative, and
+   the only one that needs the network, so it goes last and only with `--online`.
+
+With `--online`, a number that turns out not to be a pull request is dropped, and GitHub is asked
+about the commit instead.
 
 Which strategy answered is recorded and shown, because they are not equally trustworthy. In a
 fork, a number found locally may belong to the repository it was forked from.
 
-The `Forge` trait returns a bare pull request *number* from the commit lookup rather than a
-whole `PullRequest`. The two halves have opposite caching properties: the mapping is often
-derivable locally for free, while the pull request body can only come from the network but is
-immutable once merged and can therefore be cached forever. Keeping them apart means a cached
-pull request never needs a request to find it again.
+### Asking GitHub through `gh`
 
-### Following history through refactors (v0.3)
+`gh` already knows how to sign in, so `why` never sees a token, needs no HTTP or TLS library, and
+works wherever `gh` does. Everything is asked for in as few requests as possible: twenty pull
+requests at a time, five requests at once. An answer that takes too long is given up on.
+
+In a fork, the `upstream` remote is asked rather than `origin`, because that is where its pull
+requests are.
+
+### Following history through refactors
 
 A plain `git blame` lies about intent. Reformat a file and every line now belongs to the
 person who ran the formatter. `--deep` keeps walking backwards past commits that did not
@@ -170,9 +184,13 @@ either side of the commit are compared under progressively looser normalisation:
 same tokens with one identifier consistently substituted. Each level produces a different
 label in the chain.
 
+Every check errs towards stopping. Space inside quotes and between symbols counts as meaning, and so
+does indentation, except in languages known to ignore it. A rename is believed only if the old name
+is gone from the file and the new one was not there before, and is never more than uncertain. Merges
+are not looked past.
+
 Commit-level signals — a message mentioning `rustfmt`, an entry in `.git-blame-ignore-revs`,
-the ratio of lines touched to files touched — only adjust the confidence shown. In
-particular, "this commit touched a lot of files" is deliberately *not* a decision criterion:
+the ratio of lines touched to files touched — are not used. In particular, "this commit touched a lot of files" is deliberately *not* a decision criterion:
 it correlates with a commit being large, not with it being cosmetic. A dependency bump or a
 vendoring commit touches hundreds of files and absolutely does introduce logic, while a
 formatter run over one file touches one.
@@ -189,13 +207,13 @@ an unreadable remote, a missing token, a shallow clone that hides the real origi
 `Note` on the `Explanation`, and the rest of the output prints regardless. One broken commit
 never costs you the other fourteen.
 
-### Cache format (v0.2)
+### Cache format
 
-One JSON file per key under the platform cache directory, written to a temporary file and
-renamed into place — atomic on all three platforms. Corruption reads as a cache miss, never
-as an error. A `v1/` path segment versions the schema; an incompatible change becomes `v2/`
-and the old directory is deleted. No SQLite: the weight, the locking and the migrations all
-buy something this workload does not need.
+Answers from GitHub are kept for a week: one JSON file each, under the platform cache directory (or
+`WHY_CACHE_DIR`), written to a temporary file and renamed into place. Only merged pull requests are
+kept. Corruption reads as a cache miss, never as an error. A `v1/` path segment versions the schema.
+On Unix only you can read the directory, because the repository may be private. No SQLite: the
+weight, the locking and the migrations all buy something this workload does not need.
 
 ---
 
@@ -207,8 +225,8 @@ crates/core   why-core   the engine — blame, history, forge, cache
 crates/cli    why-cli    the `why` binary — argument parsing, rendering, TUI
 ```
 
-`why-core` depends on `serde` and `thiserror`. That is the whole list. Timestamps are stored
-as a Unix epoch plus a UTC offset, exactly as git records them, and turning that into
+`why-core` depends on `serde`, `serde_json` and `thiserror`. That is the whole list, and the first
+two are optional. Timestamps are stored as a Unix epoch plus a UTC offset, exactly as git records them, and turning that into
 "4 months ago" is presentation, so it happens in the front end and no date library enters the
 engine.
 

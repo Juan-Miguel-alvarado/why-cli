@@ -152,7 +152,7 @@ fn render_discussion(out: &mut impl Write, pr: &PullRequest, width: usize) -> io
 
 /// The first paragraph that says something, on one line. Skips the headings and hidden hints that
 /// pull request templates are made of.
-fn first_paragraph(markdown: &str) -> String {
+pub(crate) fn first_paragraph(markdown: &str) -> String {
     let mut visible = String::new();
     let mut rest = markdown;
     while let Some((before, hidden)) = rest.split_once("<!--") {
@@ -166,7 +166,7 @@ fn first_paragraph(markdown: &str) -> String {
 }
 
 /// Breaks text into lines that fit, between words where possible.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in printable(text).split_whitespace() {
         let word = truncate(word, width);
@@ -182,7 +182,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// "formatting b2c1234 (likely) → renaming 9f1abcd (uncertain)", newest first.
-fn describe_chain(chain: &[Link]) -> String {
+pub(crate) fn describe_chain(chain: &[Link]) -> String {
     let links = chain.iter().map(|link| {
         let reason = match link.reason {
             Reason::Moved => "moving",
@@ -204,7 +204,7 @@ fn describe_chain(chain: &[Link]) -> String {
 }
 
 /// Where a pull request number came from, so the reader can judge how far to trust it.
-fn describe_provenance(provenance: Provenance) -> &'static str {
+pub(crate) fn describe_provenance(provenance: Provenance) -> &'static str {
     match provenance {
         Provenance::SquashSuffix => "commit title",
         Provenance::Trailer => "commit message",
@@ -221,7 +221,7 @@ fn describe_provenance(provenance: Provenance) -> &'static str {
 /// exact numbers. `blamed` is the file being explained. Comparing against it — rather than against
 /// the group's own first span — is what surfaces a whole group that arrived from a renamed or split
 /// file, which is precisely the case worth reporting.
-fn describe_spans(spans: &[Span], blamed: &Path) -> String {
+pub(crate) fn describe_spans(spans: &[Span], blamed: &Path) -> String {
     let here: Vec<LineRange> = spans.iter().map(|s| s.current).collect();
     let label = if here.iter().map(LineRange::len).sum::<u32>() == 1 { "line" } else { "lines" };
 
@@ -267,11 +267,11 @@ fn list_ranges(mut ranges: Vec<LineRange>) -> String {
 }
 
 /// Replaces control characters, so that a commit message cannot drive the reader's terminal.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
 }
 
-fn truncate(text: &str, max: usize) -> String {
+pub(crate) fn truncate(text: &str, max: usize) -> String {
     let text = printable(text);
     if text.chars().count() <= max {
         return text;
@@ -281,7 +281,7 @@ fn truncate(text: &str, max: usize) -> String {
     out
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -289,7 +289,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 ///
 /// Deliberately arithmetic rather than calendar-accurate: the exact instant is in `--json`, and
 /// approximating here keeps a date library out of the dependency tree entirely.
-fn relative_time(timestamp: i64) -> String {
+pub(crate) fn relative_time(timestamp: i64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));

@@ -175,7 +175,9 @@ impl Repo {
         let absolute = std::fs::canonicalize(&absolute).unwrap_or(absolute);
         let root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
 
-        Ok(absolute.strip_prefix(&root).map_or_else(|_| path.to_path_buf(), Path::to_path_buf))
+        // A file that is gone cannot be made canonical, so it may still start with the plain root.
+        let relative = absolute.strip_prefix(&root).or_else(|_| absolute.strip_prefix(&self.root));
+        Ok(relative.map_or_else(|_| path.to_path_buf(), Path::to_path_buf))
     }
 
     /// Path of the repository's `.git-blame-ignore-revs`, if the file exists.

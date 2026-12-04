@@ -14,7 +14,7 @@ pub(crate) mod local;
 
 use std::collections::BTreeMap;
 
-use crate::error::Result;
+use crate::error::Error;
 use crate::oid::Oid;
 
 /// How a commit was linked to a pull request.
@@ -122,15 +122,24 @@ pub struct Issue {
     pub url: Option<String>,
 }
 
+/// What a forge had to say. Part of a question can fail without spoiling the rest.
+#[derive(Debug)]
+pub struct Answer<K, V> {
+    /// Everything that was found.
+    pub found: BTreeMap<K, V>,
+    /// Why something may be missing, if it is.
+    pub error: Option<Error>,
+}
+
 /// A code hosting platform.
 ///
 /// Both questions take everything there is to ask at once, because each trip over the network
 /// costs about as much as a hundred answers do.
 pub trait Forge {
     /// Fetches pull requests in full. Numbers that are not pull requests are left out.
-    fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>>;
+    fn pull_requests(&self, numbers: &[u64]) -> Answer<u64, PullRequest>;
 
     /// Finds the numbers of the pull requests that introduced commits. Commits without one are
     /// left out.
-    fn numbers_for_commits(&self, commits: &[Oid]) -> Result<BTreeMap<Oid, u64>>;
+    fn numbers_for_commits(&self, commits: &[Oid]) -> Answer<Oid, u64>;
 }

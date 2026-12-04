@@ -6,13 +6,16 @@
 mod diff;
 mod judge;
 mod language;
+mod piece;
 mod tokens;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use self::diff::{Hunk, count};
 use self::judge::Verdict;
 use self::language::{Freedom, Language};
+use self::piece::{Piece, collect, join};
 use crate::blame::{self, Blame, BlameLine, BlameOptions, Group, Span, Version};
 use crate::error::Result;
 use crate::explain::Note;
@@ -24,14 +27,6 @@ use crate::target::Target;
 
 /// How many git processes one run may take.
 const BUDGET: usize = 300;
-
-/// Some lines, and how far back they have been followed.
-#[derive(Debug, Clone)]
-struct Piece {
-    commit: Oid,
-    span: Span,
-    chain: Vec<Link>,
-}
 
 /// Everything one commit is responsible for, reached by one trail.
 pub(crate) struct Origin {
@@ -55,8 +50,15 @@ pub(crate) fn follow(
     options: &BlameOptions,
     notes: &mut Vec<Note>,
 ) -> Vec<Origin> {
-    let mut walk =
-        Walk { repo, options, blamed, hunks: BTreeMap::new(), files: BTreeMap::new(), spent: 0 };
+    let mut walk = Walk {
+        repo,
+        options,
+        blamed,
+        hunks: BTreeMap::new(),
+        files: BTreeMap::new(),
+        spent: 0,
+        skipped: false,
+    };
     let mut pending: Vec<Piece> = Vec::new();
     for group in walk.blamed.groups() {
         let commit = group.commit;
@@ -64,11 +66,10 @@ pub(crate) fn follow(
     }
 
     let mut done = Vec::new();
-    let mut skipped = false;
     let mut failed = None;
     while let Some(piece) = pending.pop() {
         if walk.spent >= BUDGET {
-            skipped |= walk.can_look_past(&piece);
+            walk.skipped |= walk.can_look_past(&piece);
             done.push(piece);
             continue;
         }
@@ -84,7 +85,7 @@ pub(crate) fn follow(
         }
     }
 
-    if skipped {
+    if walk.skipped {
         notes.push(Note::warning(
             "there was too much to look past, so some lines may go back further (try fewer lines)",
         ));
@@ -105,6 +106,8 @@ struct Walk<'a> {
     files: BTreeMap<Version, String>,
     /// How many git processes this has taken.
     spent: usize,
+    /// Whether some lines were left alone because of that.
+    skipped: bool,
 }
 
 impl Walk<'_> {
@@ -127,6 +130,12 @@ impl Walk<'_> {
 
         let (mut settled, mut further) = (Vec::new(), Vec::new());
         for part in self.split(piece, &version) {
+            // One piece can have many parts.
+            if self.spent >= BUDGET {
+                self.skipped = true;
+                settled.push(part);
+                continue;
+            }
             match self.origin(&part.span, &version, &previous)? {
                 Some(origin) => {
                     let (stays, goes) = self.before(&part, &previous, &origin)?;
@@ -165,7 +174,7 @@ impl Walk<'_> {
     /// A piece whose lines no longer match today's one to one stays whole.
     fn split(&self, piece: &Piece, version: &Version) -> Vec<Piece> {
         let Span { current, original, .. } = &piece.span;
-        if current.len() != original.len() {
+        if !piece.is_one_to_one() {
             return vec![piece.clone()];
         }
         let hunks = &self.hunks[version];
@@ -238,7 +247,15 @@ impl Walk<'_> {
         }
         Ok(judge::moved_from(hunks, added).map(|start| Before {
             lines: (start..start + count(added)).map(|l| Some(LineRange::single(l))).collect(),
-            verdict: Verdict { reason: Reason::Moved, confidence: Confidence::Likely },
+            verdict: Verdict {
+                reason: Reason::Moved,
+                // A single line may well do something else in another place.
+                confidence: if added.len() > 1 {
+                    Confidence::Likely
+                } else {
+                    Confidence::Uncertain
+                },
+            },
         }))
     }
 
@@ -271,51 +288,67 @@ impl Walk<'_> {
         let target = Target { path: path.clone(), lines: Some(range), rev: Some(oid.to_string()) };
         self.spent += 2;
         let older = blame::blame_at(self.repo, &target, path.clone(), *oid, self.options)?;
-        self.blamed.commits.extend(older.commits.clone());
-        self.blamed.boundary_commits.extend(&older.boundary_commits);
-        self.blamed.previous.extend(older.previous.clone());
-
-        let follow = |current: LineRange, range: LineRange| {
-            let (line, several) = newest(&older, range)?;
-            let confidence =
-                if several { Confidence::Uncertain } else { origin.verdict.confidence };
-            let mut chain = piece.chain.clone();
-            chain.push(Link {
-                commit: piece.commit,
-                reason: origin.verdict.reason,
-                confidence,
-                previous_range: range,
-                previous_path: path.clone(),
-            });
-            let span = Span {
-                current,
-                original: LineRange::single(line.original_line),
-                original_path: line.original_path.clone(),
-            };
-            Some(Piece { commit: line.commit, span, chain })
-        };
-
-        let Span { current, original, .. } = &piece.span;
-        if current.len() != original.len() || origin.lines.len() != current.len() as usize {
+        let trail = Trail { piece, origin, path };
+        let outcome = if piece.is_one_to_one() {
+            trail.line_by_line(&older)
+        } else {
             // Already lost track of which line is which, so the lines stay together.
-            return Ok(match follow(*current, range) {
+            match trail.follow(&older, piece.span.current, range) {
                 Some(piece) => (Vec::new(), vec![piece]),
                 None => (vec![piece.clone()], Vec::new()),
-            });
-        }
+            }
+        };
+        self.blamed.commits.extend(older.commits);
+        self.blamed.boundary_commits.extend(older.boundary_commits);
+        self.blamed.previous.extend(older.previous);
+        Ok(outcome)
+    }
+}
+
+/// A step from a piece to the lines it came from.
+struct Trail<'a> {
+    piece: &'a Piece,
+    origin: &'a Before,
+    path: &'a Path,
+}
+
+impl Trail<'_> {
+    /// Follows each line on its own.
+    fn line_by_line(&self, older: &Blame) -> (Vec<Piece>, Vec<Piece>) {
+        let Span { current, original, .. } = &self.piece.span;
         let (mut settled, mut further) = (Vec::new(), Vec::new());
-        for (offset, range) in (0..).zip(&origin.lines) {
+        for (offset, range) in (0..).zip(&self.origin.lines) {
             let here = LineRange::single(current.start + offset);
-            if let Some(piece) = range.and_then(|range| follow(here, range)) {
+            if let Some(piece) = range.and_then(|range| self.follow(older, here, range)) {
                 further.push(piece);
             } else {
-                let mut stays = piece.clone();
+                let mut stays = self.piece.clone();
                 stays.span.current = here;
                 stays.span.original = LineRange::single(original.start + offset);
                 settled.push(stays);
             }
         }
-        Ok((settled, join(further)))
+        (settled, join(further))
+    }
+
+    /// Follows today's lines `current` to whoever last wrote the lines `range` back then.
+    fn follow(&self, older: &Blame, current: LineRange, range: LineRange) -> Option<Piece> {
+        let (line, several) = newest(older, range)?;
+        let verdict = self.origin.verdict;
+        let mut chain = self.piece.chain.clone();
+        chain.push(Link {
+            commit: self.piece.commit,
+            reason: verdict.reason,
+            confidence: if several { Confidence::Uncertain } else { verdict.confidence },
+            previous_range: range,
+            previous_path: self.path.to_path_buf(),
+        });
+        let span = Span {
+            current,
+            original: LineRange::single(line.original_line),
+            original_path: line.original_path.clone(),
+        };
+        Some(Piece { commit: line.commit, span, chain })
     }
 }
 
@@ -332,72 +365,4 @@ fn newest(blamed: &Blame, range: LineRange) -> Option<(&BlameLine, bool)> {
     let time = |l: &&BlameLine| blamed.commits.get(&l.commit).map(|c| c.author.timestamp);
     let newest = lines().max_by_key(time)?;
     Some((newest, lines().any(|l| l.commit != newest.commit)))
-}
-
-/// Whether two trails are the same, but for where exactly they passed through.
-fn same_trail(a: &[Link], b: &[Link]) -> bool {
-    let steps = |chain: &[Link]| -> Vec<_> {
-        chain.iter().map(|l| (l.commit, l.reason, l.confidence, l.previous_path.clone())).collect()
-    };
-    steps(a) == steps(b)
-}
-
-/// Widens a trail to also cover where another one passed through.
-fn cover(chain: &mut [Link], other: &[Link]) {
-    for (link, other) in chain.iter_mut().zip(other) {
-        let (range, more) = (&mut link.previous_range, other.previous_range);
-        *range = LineRange { start: range.start.min(more.start), end: range.end.max(more.end) };
-    }
-}
-
-/// Adds a span to the previous one where it simply goes on, or where both came from one place.
-fn extends(last: &mut Span, next: &Span) -> bool {
-    let one_to_one = |s: &Span| s.current.len() == s.original.len();
-    let goes_on =
-        last.original.end + 1 == next.original.start && one_to_one(last) && one_to_one(next);
-    let joins = last.current.end + 1 == next.current.start
-        && last.original_path == next.original_path
-        && (goes_on || last.original == next.original);
-    if joins {
-        last.current.end = next.current.end;
-        last.original.end = next.original.end;
-    }
-    joins
-}
-
-/// Joins pieces that simply go on, so that they are looked at together.
-fn join(pieces: Vec<Piece>) -> Vec<Piece> {
-    let mut joined: Vec<Piece> = Vec::new();
-    for piece in pieces {
-        if let Some(last) = joined.last_mut()
-            && last.commit == piece.commit
-            && same_trail(&last.chain, &piece.chain)
-            && extends(&mut last.span, &piece.span)
-        {
-            cover(&mut last.chain, &piece.chain);
-            continue;
-        }
-        joined.push(piece);
-    }
-    joined
-}
-
-/// Puts pieces that share a commit and a trail back together, newest commit first.
-fn collect(mut pieces: Vec<Piece>, blamed: &Blame) -> Vec<Origin> {
-    pieces.sort_by_key(|piece| piece.span.current.start);
-    let mut origins: Vec<Origin> = Vec::new();
-    for Piece { commit, span, chain } in pieces {
-        let same = origins.iter_mut().find(|o| o.commit == commit && same_trail(&o.chain, &chain));
-        let Some(origin) = same else {
-            origins.push(Origin { commit, spans: vec![span], chain });
-            continue;
-        };
-        cover(&mut origin.chain, &chain);
-        if !origin.spans.last_mut().is_some_and(|last| extends(last, &span)) {
-            origin.spans.push(span);
-        }
-    }
-    let time = |o: &Origin| blamed.commits.get(&o.commit).map(|c| c.author.timestamp);
-    origins.sort_by_key(|o| std::cmp::Reverse(time(o)));
-    origins
 }

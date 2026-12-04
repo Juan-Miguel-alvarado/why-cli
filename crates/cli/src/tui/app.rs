@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use why_core::{Entry, Error, Explanation, Options, Repo, Target, explain};
 
@@ -111,6 +111,8 @@ pub struct App {
     views: Vec<View>,
     /// An older view that is being loaded, and the line to show in it.
     loading: Option<(Receiver<Result<View, Error>>, usize)>,
+    /// What loads it. Goes on for a while after the user gave up on it.
+    loader: Option<JoinHandle<()>>,
     /// Something to tell the user until the next key.
     pub message: Option<String>,
 }
@@ -118,7 +120,7 @@ pub struct App {
 impl App {
     pub fn new(repo: Repo, target: &Target, options: Options) -> Result<Self, Error> {
         let view = View::load(&repo, target, &options)?;
-        Ok(Self { repo, options, views: vec![view], loading: None, message: None })
+        Ok(Self { repo, options, views: vec![view], loading: None, loader: None, message: None })
     }
 
     pub fn view(&self) -> &View {
@@ -157,7 +159,7 @@ impl App {
                 view.go(previous.unwrap_or(view.cursor));
             }
             Action::Before => self.before(),
-            Action::Back if self.loading.take().is_some() => {}
+            Action::Back if self.is_loading() => self.loading = None,
             Action::Back if self.depth() > 0 => {
                 self.views.pop();
             }
@@ -168,6 +170,10 @@ impl App {
     }
 
     fn before(&mut self) {
+        if self.loader.as_ref().is_some_and(|loader| !loader.is_finished()) {
+            self.message = Some("still stopping the last one, try again in a moment".to_owned());
+            return;
+        }
         let view = self.view();
         let (Some(entry), Some((path, line))) = (view.entry(), view.written_as()) else {
             return;
@@ -184,10 +190,10 @@ impl App {
         // In the background, because it can take a while and the user may change their mind.
         let (repo, options) = (self.repo.clone(), self.options.clone());
         let (sender, loaded) = channel();
-        thread::spawn(move || {
+        self.loader = Some(thread::spawn(move || {
             // Nobody is listening any more if the user gave up on it.
             let _ = sender.send(View::load(&repo, &target, &options));
-        });
+        }));
         self.loading = Some((loaded, line as usize - 1));
     }
 
@@ -273,7 +279,14 @@ pub(super) mod tests {
     pub(in crate::tui) fn app() -> App {
         // Only has to exist long enough to be opened: nothing is loaded from it.
         let repo = git_repo(tempfile::tempdir().unwrap().path());
-        App { repo, options: Options::default(), views: vec![view()], loading: None, message: None }
+        App {
+            repo,
+            options: Options::default(),
+            views: vec![view()],
+            loading: None,
+            loader: None,
+            message: None,
+        }
     }
 
     fn git_repo(directory: &Path) -> Repo {

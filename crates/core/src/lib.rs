@@ -59,7 +59,7 @@ pub use blame::{Blame, BlameLine, BlameOptions, CopyDetection, Group, IgnoreRevs
 pub use commit::{Commit, Signature};
 pub use error::{Error, Result};
 pub use explain::{Entry, Explanation, Note, NoteLevel, Options, SCHEMA_VERSION, explain};
-pub use forge::{Forge, Issue, Provenance, PullRequest, ReviewComment};
+pub use forge::{Answer, Forge, Issue, Provenance, PullRequest, ReviewComment};
 pub use history::{Confidence, Link, Reason};
 pub use oid::Oid;
 pub use range::LineRange;

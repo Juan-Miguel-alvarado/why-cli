@@ -12,7 +12,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use self::cache::Cached;
-use super::{Forge, Issue, Provenance, PullRequest, ReviewComment};
+use super::{Answer, Forge, Issue, Provenance, PullRequest, ReviewComment};
 use crate::error::{Error, Result};
 use crate::oid::Oid;
 use crate::repo::Repo;
@@ -82,13 +82,13 @@ impl GitHub {
         keys: &[K],
         question: impl Fn(&K) -> String + Sync,
         answer: impl Fn(&K, &Value) -> Option<V> + Sync,
-    ) -> Result<BTreeMap<K, V>> {
+    ) -> Answer<K, V> {
         let ask = |batch: &[K]| -> Result<Vec<Option<V>>> {
             let answers = self.repository(&batch.iter().map(&question).collect::<String>())?;
             Ok(batch.iter().map(|key| answer(key, &answers)).collect())
         };
 
-        let mut found = BTreeMap::new();
+        let (mut found, mut error) = (BTreeMap::new(), None);
         for round in keys.chunks(BATCH * AT_ONCE) {
             let batches: Vec<&[K]> = round.chunks(BATCH).collect();
             let answers: Vec<Result<Vec<Option<V>>>> = thread::scope(|scope| {
@@ -98,16 +98,24 @@ impl GitHub {
                 running.into_iter().map(|r| r.join().unwrap_or_else(|_| lost())).collect()
             });
             for (batch, answers) in batches.into_iter().zip(answers) {
-                let pairs = batch.iter().zip(answers?);
-                found.extend(pairs.filter_map(|(key, value)| Some((*key, value?))));
+                match answers {
+                    Ok(answers) => {
+                        let pairs = batch.iter().zip(answers);
+                        found.extend(pairs.filter_map(|(key, value)| Some((*key, value?))));
+                    }
+                    Err(failure) => error = Some(failure),
+                }
+            }
+            if error.is_some() {
+                break; // Asking on would most likely just take longer to fail.
             }
         }
-        Ok(found)
+        Answer { found, error }
     }
 }
 
 impl Forge for GitHub {
-    fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>> {
+    fn pull_requests(&self, numbers: &[u64]) -> Answer<u64, PullRequest> {
         self.in_batches(
             numbers,
             |n| format!("p{n}: pullRequest(number: {n}) {{ {FIELDS} }} "),
@@ -115,7 +123,7 @@ impl Forge for GitHub {
         )
     }
 
-    fn numbers_for_commits(&self, commits: &[Oid]) -> Result<BTreeMap<Oid, u64>> {
+    fn numbers_for_commits(&self, commits: &[Oid]) -> Answer<Oid, u64> {
         self.in_batches(
             commits,
             |oid| {
@@ -133,11 +141,13 @@ impl Forge for GitHub {
                 let merged = || {
                     nodes(answer).filter(|pr| {
                         let base = pr["baseRepository"]["nameWithOwner"].as_str();
-                        pr["merged"] == true && base.is_none_or(|b| b.eq_ignore_ascii_case(&here))
+                        pr["merged"] == true && base.is_some_and(|b| b.eq_ignore_ascii_case(&here))
                     })
                 };
                 let exact = merged().find(|pr| self::oid(&pr["mergeCommit"]["oid"]) == Some(*oid));
-                exact.or_else(|| merged().next())?["number"].as_u64()
+                // With several to choose from, choosing would be guessing.
+                let only = || merged().next().filter(|_| merged().count() == 1);
+                exact.or_else(only)?["number"].as_u64()
             },
         )
     }
@@ -215,7 +225,7 @@ mod tests {
             }, "p2": null } },
             "errors": [{ "type": "NOT_FOUND", "path": ["repository", "p2"], "message": "no" }] }))
         });
-        let found = github.pull_requests(&[1, 2]).unwrap();
+        let found = github.pull_requests(&[1, 2]).found;
         assert_eq!(found.len(), 1, "2 is not a pull request");
         let pr = &found[&1];
         assert_eq!((pr.title.as_deref(), pr.merged), (Some("Fix"), Some(true)));
@@ -225,22 +235,46 @@ mod tests {
     }
 
     #[test]
-    fn only_merged_pull_requests_introduced_a_commit() {
+    fn a_commit_belongs_to_the_one_pull_request_that_can_have_brought_it_in() {
         let github = github(|_| {
-            Ok(json!({ "data": { "repository": {
-                "caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": { "associatedPullRequests": {
-                    "nodes": [{ "number": 1, "merged": false }, { "number": 2, "merged": true }] } },
-                "cbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": null
-            } } }))
+            let pr = |number: u64, merged: bool, merge: &str, base: &str| {
+                json!({ "number": number, "merged": merged,
+                    "mergeCommit": { "oid": merge.repeat(40) },
+                    "baseRepository": { "nameWithOwner": base } })
+            };
+            let answer = |nodes: Value| json!({ "associatedPullRequests": { "nodes": nodes } });
+            let mut repository = serde_json::Map::new();
+            for (digit, nodes) in [
+                ("a", json!([pr(1, false, "f", "ana/app"), pr(2, true, "f", "Ana/App")])),
+                ("b", json!([pr(3, true, "f", "ana/app"), pr(4, true, "b", "ana/app")])),
+                ("c", json!([pr(5, true, "f", "ana/app"), pr(6, true, "e", "ana/app")])),
+                ("d", json!([pr(7, true, "f", "luis/fork"), { "number": 8, "merged": true }])),
+            ] {
+                repository.insert(format!("c{}", digit.repeat(40)), answer(nodes));
+            }
+            Ok(json!({ "data": { "repository": repository } }))
         });
-        let commits = ["a", "b"].map(|digit| digit.repeat(40).parse().unwrap());
-        let found = github.numbers_for_commits(&commits).unwrap();
-        assert_eq!(found.into_iter().collect::<Vec<_>>(), [(commits[0], 2)]);
+        let commits = ["a", "b", "c", "d"].map(|digit| digit.repeat(40).parse().unwrap());
+        let found = github.numbers_for_commits(&commits).found;
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), [(commits[0], 2), (commits[1], 4)]);
+    }
+
+    #[test]
+    fn one_failed_request_does_not_spoil_the_others() {
+        let github = github(|request| {
+            if request["query"].as_str().unwrap().contains("p21:") {
+                return Err(Error::Forge("slow down".to_owned()));
+            }
+            Ok(json!({ "data": { "repository": { "p1": { "number": 1 } } } }))
+        });
+        let answer = github.pull_requests(&(1..=25).collect::<Vec<_>>());
+        assert_eq!(answer.found.len(), 1);
+        assert!(answer.error.is_some());
     }
 
     #[test]
     fn serious_errors_are_reported() {
-        let message = |ask| match github(ask).pull_requests(&[1]).unwrap_err() {
+        let message = |ask| match github(ask).pull_requests(&[1]).error.unwrap() {
             Error::Forge(message) => message,
             other => panic!("{other}"),
         };
@@ -260,6 +294,6 @@ mod tests {
             Ok(json!({ "data": { "repository": {} } }))
         });
         let numbers: Vec<u64> = (1..=45).collect();
-        assert_eq!(github.pull_requests(&numbers).unwrap().len(), 0);
+        assert_eq!(github.pull_requests(&numbers).found.len(), 0);
     }
 }

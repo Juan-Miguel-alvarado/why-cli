@@ -12,8 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{Forge, GitHub, PullRequest};
-use crate::error::Result;
+use super::{Answer, Forge, GitHub, PullRequest};
 use crate::oid::Oid;
 
 /// How long an answer is good for. Merged pull requests rarely change, but comments can be added.
@@ -38,7 +37,7 @@ impl Cached<GitHub> {
 }
 
 impl<F: Forge> Forge for Cached<F> {
-    fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>> {
+    fn pull_requests(&self, numbers: &[u64]) -> Answer<u64, PullRequest> {
         self.through(
             numbers,
             |number| format!("pull-{number}.json"),
@@ -48,7 +47,7 @@ impl<F: Forge> Forge for Cached<F> {
         )
     }
 
-    fn numbers_for_commits(&self, commits: &[Oid]) -> Result<BTreeMap<Oid, u64>> {
+    fn numbers_for_commits(&self, commits: &[Oid]) -> Answer<Oid, u64> {
         self.through(
             commits,
             |oid| format!("commit-{oid}.json"),
@@ -64,22 +63,25 @@ impl<F> Cached<F> {
         &self,
         keys: &[K],
         file: impl Fn(&K) -> String,
-        ask: impl FnOnce(&[K]) -> Result<BTreeMap<K, V>>,
+        ask: impl FnOnce(&[K]) -> Answer<K, V>,
         lasting: impl Fn(&V) -> bool,
-    ) -> Result<BTreeMap<K, V>> {
+    ) -> Answer<K, V> {
         let path = |key: &K| self.directory.join(file(key));
         let mut found: BTreeMap<K, V> =
             keys.iter().filter_map(|key| Some((*key, read(&path(key))?))).collect();
         let missing: Vec<K> = keys.iter().filter(|key| !found.contains_key(key)).copied().collect();
+        let mut error = None;
         if !missing.is_empty() {
-            for (key, value) in ask(&missing)? {
+            let answer = ask(&missing);
+            error = answer.error;
+            for (key, value) in answer.found {
                 if lasting(&value) {
                     let _ = write(&path(&key), &value);
                 }
                 found.insert(key, value);
             }
         }
-        Ok(found)
+        Answer { found, error }
     }
 }
 
@@ -135,8 +137,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
-    use super::{Cached, Forge, PullRequest};
-    use crate::error::Result;
+    use super::{Answer, Cached, Forge, PullRequest};
     use crate::forge::Provenance;
     use crate::oid::Oid;
 
@@ -145,20 +146,21 @@ mod tests {
     struct Fake(RefCell<Vec<u64>>);
 
     impl Forge for Fake {
-        fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>> {
+        fn pull_requests(&self, numbers: &[u64]) -> Answer<u64, PullRequest> {
             self.0.borrow_mut().extend(numbers);
             let even = numbers.iter().filter(|n| **n % 2 == 0);
-            Ok(even
+            let found = even
                 .map(|n| {
                     let mut pr = PullRequest::unresolved(*n, Provenance::Api);
                     pr.merged = Some(*n <= 10);
                     (*n, pr)
                 })
-                .collect())
+                .collect();
+            Answer { found, error: None }
         }
 
-        fn numbers_for_commits(&self, _: &[Oid]) -> Result<BTreeMap<Oid, u64>> {
-            Ok(BTreeMap::new())
+        fn numbers_for_commits(&self, _: &[Oid]) -> Answer<Oid, u64> {
+            Answer { found: BTreeMap::new(), error: None }
         }
     }
 
@@ -170,8 +172,8 @@ mod tests {
     fn only_what_is_missing_is_asked_for() {
         let dir = tempfile::tempdir().unwrap();
         let cached = cached(dir.path());
-        assert_eq!(cached.pull_requests(&[2, 3]).unwrap().len(), 1);
-        assert_eq!(cached.pull_requests(&[2, 3, 4]).unwrap().len(), 2);
+        assert_eq!(cached.pull_requests(&[2, 3]).found.len(), 1);
+        assert_eq!(cached.pull_requests(&[2, 3, 4]).found.len(), 2);
         assert_eq!(*cached.forge.0.borrow(), [2, 3, 3, 4], "3 may become one later");
     }
 
@@ -180,7 +182,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cached = cached(dir.path());
         for _ in 0..2 {
-            assert_eq!(cached.pull_requests(&[12]).unwrap().len(), 1);
+            assert_eq!(cached.pull_requests(&[12]).found.len(), 1);
         }
         assert_eq!(*cached.forge.0.borrow(), [12, 12]);
     }
@@ -189,11 +191,11 @@ mod tests {
     fn a_damaged_file_counts_as_no_answer() {
         let dir = tempfile::tempdir().unwrap();
         let cached = cached(dir.path());
-        cached.pull_requests(&[2]).unwrap();
+        cached.pull_requests(&[2]);
         let file = cached.directory.join("pull-2.json");
         assert!(file.exists());
         std::fs::write(&file, "{ broken").unwrap();
-        assert_eq!(cached.pull_requests(&[2]).unwrap().len(), 1);
+        assert_eq!(cached.pull_requests(&[2]).found.len(), 1);
         assert_eq!(*cached.forge.0.borrow(), [2, 2]);
     }
 
@@ -201,6 +203,6 @@ mod tests {
     fn a_place_that_cannot_be_written_is_no_problem() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("new"), "a file, not a directory").unwrap();
-        assert_eq!(cached(dir.path()).pull_requests(&[2]).unwrap().len(), 1);
+        assert_eq!(cached(dir.path()).pull_requests(&[2]).found.len(), 1);
     }
 }

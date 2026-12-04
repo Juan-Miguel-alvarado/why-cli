@@ -89,7 +89,7 @@ fn moved_lines_are_followed() {
     let moved = repo.commit_file("f.rs", &format!("1\n2\n3\n4\n5\n{block}"), "move");
     let found = deep(&repo, "f.rs:6");
     assert_eq!(found.entries[0].commit.oid.to_string(), write);
-    assert_eq!(trail(&found.entries[0]), [(moved, Reason::Moved, Confidence::Likely)]);
+    assert_eq!(trail(&found.entries[0]), [(moved, Reason::Moved, Confidence::Uncertain)]);
 }
 
 #[test]

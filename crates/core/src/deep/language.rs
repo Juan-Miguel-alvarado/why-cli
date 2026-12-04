@@ -22,13 +22,15 @@ pub(super) struct Language {
     text: &'static [&'static str],
     /// Lines starting with this end where the line does.
     directive: Option<&'static str>,
+    /// Whether slashes can enclose a regular expression.
+    regex: bool,
 }
 
 impl Language {
     /// Recognises a language by the name of a file.
     pub(super) fn of(path: &Path) -> Self {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        let language = |freedom, text, directive| Self { freedom, text, directive };
+        let language = |freedom, text, directive| Self { freedom, text, directive, regex: false };
         match extension {
             "rs" => language(Freedom::Lines, &["\""], None),
             "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" => {
@@ -37,7 +39,10 @@ impl Language {
             "java" => language(Freedom::Lines, &["\"\"\""], None),
             "cs" => language(Freedom::Lines, &["\"\"\"", "@\""], Some("#")),
             // A line break ends a statement in these.
-            "go" | "js" | "mjs" | "cjs" | "ts" => language(Freedom::Indentation, &["`"], None),
+            "go" => language(Freedom::Indentation, &["`"], None),
+            "js" | "mjs" | "cjs" | "ts" => {
+                Self { regex: true, ..language(Freedom::Indentation, &["`"], None) }
+            }
             "kt" | "swift" | "scala" => language(Freedom::Indentation, &["\"\"\""], None),
             "py" => language(Freedom::Space, &["\"\"\"", "'''"], None),
             _ => language(Freedom::None, &[], None),
@@ -63,20 +68,39 @@ impl Language {
         })
     }
 
-    /// Whether some lines are of the kind that ends where the line does.
-    pub(super) fn has_directive(&self, lines: &[String]) -> bool {
-        self.directive.is_some_and(|start| lines.iter().any(|l| l.trim_start().starts_with(start)))
+    /// Whether a line is of the kind that ends where the line does.
+    pub(super) fn is_directive(&self, line: &str) -> bool {
+        self.directive.is_some_and(|start| line.trim_start().starts_with(start))
+    }
+
+    /// Whether some lines may hold a regular expression: a slash that is no comment.
+    pub(super) fn has_regex(&self, lines: &[String]) -> bool {
+        let plain = |l: &String| l.replace("//", "").replace("/*", "").replace("*/", "");
+        self.regex && lines.iter().any(|l| plain(l).contains('/'))
     }
 }
 
-/// How often a mark appears in a line, leaving out escaped ones and quoted quotes.
+/// How often a mark appears in a line, leaving out escaped ones, the quote as a character, and
+/// comments.
 fn count_marks(line: &str, mark: &str) -> usize {
-    line.replace("\\\\", "")
-        .replace("\\\"", "")
-        .replace("\\`", "")
-        .replace("'\"'", "")
-        .matches(mark)
-        .count()
+    let mut count = 0;
+    let mut rest = line;
+    while !rest.is_empty() {
+        let step = if rest.starts_with("'\"'") {
+            3
+        } else if let Some(escaped) = rest.strip_prefix('\\') {
+            1 + escaped.chars().next().map_or(0, char::len_utf8)
+        } else if rest.starts_with(mark) {
+            count += 1;
+            mark.len()
+        } else if mark == "\"" && count % 2 == 0 && rest.starts_with("//") {
+            break;
+        } else {
+            rest.chars().next().map_or(1, char::len_utf8)
+        };
+        rest = &rest[step..];
+    }
+    count
 }
 
 #[cfg(test)]
@@ -107,11 +131,12 @@ mod tests {
         let rust = "let q = '\"';\nlet a = \"one \\\" two\";\nlet b = \"x\n  y\";";
         assert!(!of("a.rs").may_be_text(rust, 2, 2));
         assert!(of("a.rs").may_be_text(rust, 4, 4));
+        assert!(of("a.rs").may_be_text("// say \"\nlet a = \"x\n  y\";", 3, 3));
     }
 
     #[test]
     fn directives_are_noticed() {
-        assert!(of("a.c").has_directive(&["  #define A 1".to_owned()]));
-        assert!(!of("a.rs").has_directive(&["#[test]".to_owned()]));
+        assert!(of("a.c").is_directive("  #define A 1"));
+        assert!(!of("a.rs").is_directive("#[test]"));
     }
 }

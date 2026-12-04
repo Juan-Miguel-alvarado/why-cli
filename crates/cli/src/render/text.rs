@@ -269,8 +269,10 @@ fn list_ranges(mut ranges: Vec<LineRange>) -> String {
 /// Replaces control characters, so that a commit message can neither drive the reader's terminal
 /// nor show its words in another order than they have.
 pub(crate) fn printable(text: &str) -> String {
-    let unsafe_to_print =
-        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let unsafe_to_print = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     text.chars().map(|c| if unsafe_to_print(c) { '\u{fffd}' } else { c }).collect()
 }
 

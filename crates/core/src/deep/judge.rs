@@ -35,22 +35,22 @@ pub(super) fn layout(hunk: &Hunk, language: &Language) -> Option<Verdict> {
         return None;
     }
     if same_count && places(&old).eq(places(&new)) {
-        let indented_alike = pairs().all(|(a, b)| indent(a) == indent(b));
-        let allowed = language.freedom >= Freedom::Indentation || indented_alike;
-        return allowed
-            .then_some(())
-            .and_then(|()| verdict(Reason::Whitespace, Confidence::Likely));
+        let alike = if language.has_regex(&hunk.old) || language.has_regex(&hunk.new) {
+            pairs().all(|(a, b)| a.trim() == b.trim())
+        } else {
+            language.freedom >= Freedom::Indentation || pairs().all(|(a, b)| indent(a) == indent(b))
+        };
+        return if alike { verdict(Reason::Whitespace, Confidence::Likely) } else { None };
     }
+    // A line comment ends with its line, so moving a line break can switch code on or off.
+    let lines = || hunk.old.iter().chain(&hunk.new);
     if language.freedom < Freedom::Lines
-        || language.has_directive(&hunk.old)
-        || language.has_directive(&hunk.new)
+        || lines().any(|l| l.contains("//") || language.is_directive(l))
         || !texts(&old).eq(texts(&new))
     {
         return None;
     }
-    // A comment ends with its line, so joining lines can pull code into it.
-    let comments = hunk.old.iter().chain(&hunk.new).any(|l| l.contains("//"));
-    verdict(Reason::Formatting, if comments { Confidence::Uncertain } else { Confidence::Likely })
+    verdict(Reason::Formatting, Confidence::Likely)
 }
 
 /// The single name a hunk replaced throughout, when that is all it did.
@@ -77,11 +77,21 @@ impl Rename<'_> {
         let (old, new) = (lines(old_file), lines(new_file));
         let (old, new) = (tokens(&old), tokens(&new));
         let knows = |file: &[Token], name| file.iter().any(|t| t.text == name);
-        let holds = declares(&old, self.from)
-            && declares(&new, self.to)
-            && !knows(&new, self.from)
-            && !knows(&old, self.to);
+        let holds =
+            !knows(&new, self.from) && !knows(&old, self.to) && self.same_declaration(&old, &new);
         holds.then_some(Verdict { reason: Reason::Renamed, confidence: Confidence::Uncertain })
+    }
+
+    /// Whether a line declares the old name in one file, and the same line with the new name does
+    /// so in the other.
+    fn same_declaration(&self, old: &[Token], new: &[Token]) -> bool {
+        let line = |file: &[Token], name: &str| -> Option<Vec<String>> {
+            let at = declaration(file, name)?;
+            let words = file.iter().filter(|t| t.line == at);
+            Some(words.map(|t| if t.text == name { "" } else { t.text }.to_owned()).collect())
+        };
+        let declared = line(old, self.from);
+        declared.is_some() && declared == line(new, self.to)
     }
 }
 
@@ -89,8 +99,8 @@ fn lines(file: &str) -> Vec<String> {
     file.lines().map(str::to_owned).collect()
 }
 
-/// Whether a file says that something has this name.
-fn declares(file: &[Token], name: &str) -> bool {
+/// The line on which a file says that something has this name.
+fn declaration(file: &[Token], name: &str) -> Option<usize> {
     const INTRODUCTIONS: [&str; 20] = [
         "let",
         "mut",
@@ -113,7 +123,9 @@ fn declares(file: &[Token], name: &str) -> bool {
         "macro_rules",
         "union",
     ];
-    file.windows(2).any(|pair| INTRODUCTIONS.contains(&pair[0].text) && pair[1].text == name)
+    file.windows(2)
+        .find(|pair| INTRODUCTIONS.contains(&pair[0].text) && pair[1].text == name)
+        .map(|pair| pair[1].line)
 }
 
 /// Where some added lines sat among the removed ones, as first and last index, found by following
@@ -220,9 +232,16 @@ mod tests {
     }
 
     #[test]
-    fn joining_lines_is_uncertain_around_comments() {
-        let verdict = judged("f(a, // why\nb);", "f(a, // why b);", "x.rs");
-        assert_eq!(verdict, Some((Reason::Formatting, Confidence::Uncertain)));
+    fn line_breaks_matter_around_line_comments() {
+        assert_eq!(judged("f(); // g();", "f(); //\ng();", "x.rs"), None);
+        assert_eq!(judged("// one\nfoo();", "// one foo();", "x.c"), None);
+    }
+
+    #[test]
+    fn space_in_a_regular_expression_is_meaning() {
+        assert_eq!(judged("let r = /a b/;", "let r = /a  b/;", "x.js"), None);
+        assert!(judged("let r = /a b/;", "  let r = /a b/;", "x.js").is_some());
+        assert!(judged("f(a,b) // c", "f(a, b) // c", "x.js").is_some());
     }
 
     #[test]
@@ -246,6 +265,8 @@ mod tests {
         assert!(rename.holds("open(x)", "close(x)").is_none(), "not declared here");
         assert!(rename.holds(&format!("{open} close"), &close).is_none(), "both known");
         assert!(rename.holds(&open, &format!("{close} open")).is_none(), "both known");
+        let other = "fn close() { other }\nclose(x)";
+        assert!(rename.holds(&open, other).is_none(), "declared differently");
     }
 
     #[test]

@@ -56,7 +56,8 @@ lists of lines short. `--json` has every number.
 
 `why --json` prints a versioned document. `schema_version` is bumped only for changes that
 would break a consumer — new fields do not count, which is why `chain` always exists and is
-simply empty without `--deep`. `pull_request` is `null` when none was found.
+simply empty without `--deep`. `pull_request` is `null` when none was found,
+and its `merged` and `merge_commit` are `null` when not known.
 
 ```sh
 why src/auth.rs --json | jq -r '.entries[] | "\(.commit.oid[0:8]) \(.commit.summary)"'
@@ -128,6 +129,9 @@ retried:
 The total never depends on the number of commits. In a repository with a very long history, step 2
 is what takes longest; `git commit-graph write --reachable` makes git read it several times faster.
 
+`--deep` is the exception: it takes a few processes for every commit it looks past, up to about 300
+in one run, and says so when that was not enough.
+
 ### Honouring `.git-blame-ignore-revs` by default
 
 Git already has a standard way for a project to say "this commit was cosmetic, look past it":
@@ -190,7 +194,8 @@ The checks lean towards stopping. Layout is ignored only in languages known to i
 much of it as they do: line breaks in C or Rust, indentation in JavaScript or Go, spaces in Python.
 Space inside quotes always counts. A rename is believed only where the file declares the name, knew
 it by the old name alone before and by the new one alone after, and is never more than uncertain.
-Reflowed lines are followed word by word. Merges are not looked past.
+Reflowed lines are followed word by word. In any other kind of file only moves and line endings are
+looked past. Merges are not looked past.
 
 Commit-level signals — a message mentioning `rustfmt`, an entry in `.git-blame-ignore-revs`,
 the ratio of lines touched to files touched — are not used. In particular, "this commit touched a lot of files" is deliberately *not* a decision criterion:

@@ -22,20 +22,20 @@ import sys
 import tempfile
 from pathlib import Path
 
-# GitHub dark, so the GIF sits well in the README on either theme.
-BACKGROUND = "#0d1117"
-FOREGROUND = "#c9d1d9"
-DIM = "#6e7681"
-PROMPT = "#7ee787"
+# The author's terminal palette (Material You, generated from the wallpaper).
+BACKGROUND = "#1a1a1d"
+FOREGROUND = "#e8d3de"
+DIM = "#c4b5bf"
+PROMPT = "#64dde8"
 COLUMNS = 100
 FONT = "JetBrainsMono Nerd Font Mono"
 POINTSIZE = 15
 
 ANSI_COLORS = {
-    30: "#484f58", 31: "#ff7b72", 32: "#7ee787", 33: "#e3b341",
-    34: "#79c0ff", 35: "#d2a8ff", 36: "#56d4dd", 37: "#c9d1d9",
-    90: "#6e7681", 91: "#ffa198", 92: "#56d364", 93: "#e3b341",
-    94: "#a5d6ff", 95: "#d2a8ff", 96: "#b3f0ff", 97: "#f0f6fc",
+    30: "#1a1a1d", 31: "#c166ff", 32: "#64dde8", 33: "#ffdcf3",
+    34: "#85b0d1", 35: "#b89ee9", 36: "#87d4ed", 37: "#e8d3de",
+    90: "#c4b5bf", 91: "#e1adff", 92: "#f5feff", 93: "#ffffff",
+    94: "#c4e1f1", 95: "#e6d1ff", 96: "#f2fbff", 97: "#e0e3eb",
 }
 
 SGR = re.compile(r"\x1b\[([0-9;]*)m")

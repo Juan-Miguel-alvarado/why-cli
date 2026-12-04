@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -58,8 +58,9 @@ fn run(mut command: Command, input: String, patience: Duration) -> Result<(Strin
     thread::spawn(move || sender.send((false, stderr.map(read_all).unwrap_or_default())));
 
     let (mut out, mut err) = (String::new(), String::new());
+    let deadline = Instant::now() + patience;
     for _ in 0..2 {
-        match finished.recv_timeout(patience) {
+        match finished.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok((true, text)) => out = text,
             Ok((false, text)) => err = text,
             Err(_) => {
@@ -69,6 +70,8 @@ fn run(mut command: Command, input: String, patience: Duration) -> Result<(Strin
             }
         }
     }
+    // It has said everything it had to say, so there is nothing left to wait for.
+    let _ = child.kill();
     let _ = child.wait();
     Ok((out, err))
 }

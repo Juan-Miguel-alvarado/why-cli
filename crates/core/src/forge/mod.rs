@@ -54,6 +54,8 @@ pub struct PullRequest {
     pub provenance: Provenance,
     /// Whether it was merged; `None` when that is not known.
     pub merged: Option<bool>,
+    /// The commit that brought it into its branch, when that is known.
+    pub merge_commit: Option<Oid>,
     /// Title, when it could be fetched.
     pub title: Option<String>,
     /// Description body, when it could be fetched.
@@ -73,6 +75,7 @@ impl PullRequest {
             number,
             provenance,
             merged: None,
+            merge_commit: None,
             title: None,
             body: None,
             url: None,

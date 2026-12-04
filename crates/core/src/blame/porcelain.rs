@@ -174,11 +174,11 @@ impl Metadata {
             "committer-tz" => self.committer_tz = parse_tz(value),
             "summary" => self.summary = Some(value.to_owned()),
             "boundary" => self.boundary = true,
-            "filename" => self.filename = Some(PathBuf::from(value)),
+            "filename" => self.filename = Some(unquote(value)),
             "previous" => {
                 self.previous = value
                     .split_once(' ')
-                    .and_then(|(oid, path)| Some((oid.parse().ok()?, PathBuf::from(path))));
+                    .and_then(|(oid, path)| Some((oid.parse().ok()?, unquote(path))));
             }
             // Anything git adds in the future is not needed here.
             _ => {}
@@ -210,6 +210,39 @@ impl Metadata {
     }
 }
 
+/// Undoes the quoting git applies to paths with special characters in them.
+fn unquote(value: &str) -> PathBuf {
+    let Some(quoted) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return PathBuf::from(value);
+    };
+    let mut bytes = Vec::with_capacity(quoted.len());
+    let mut rest = quoted.as_bytes();
+    while let [first, tail @ ..] = rest {
+        rest = tail;
+        let ([escaped, after @ ..], b'\\') = (tail, first) else {
+            bytes.push(*first);
+            continue;
+        };
+        rest = after;
+        bytes.push(match escaped {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 0x0b,
+            b'f' => 0x0c,
+            b'r' => b'\r',
+            b'0'..=b'3' if after.len() >= 2 => {
+                let digit = |b: u8| b.wrapping_sub(b'0') & 7;
+                rest = &after[2..];
+                (digit(*escaped) << 6) | (digit(after[0]) << 3) | digit(after[1])
+            }
+            other => *other,
+        });
+    }
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn strip_angles(value: &str) -> String {
     value.trim_start_matches('<').trim_end_matches('>').to_owned()
 }
@@ -234,7 +267,7 @@ fn parse_tz(value: &str) -> Option<i32> {
 mod tests {
     use std::path::Path;
 
-    use super::{parse, parse_tz};
+    use super::{parse, parse_tz, unquote};
 
     const SHA_A: &str = "d083d23c2718fae9bcbee7300e93463f0dc63944";
     const SHA_B: &str = "664b8e82bde920eda199f83e0b219fc384108b54";
@@ -270,6 +303,12 @@ mod tests {
         \tc\n\
         664b8e82bde920eda199f83e0b219fc384108b54 4 4 1\n\
         \td\n";
+
+    #[test]
+    fn quoted_paths_are_unquoted() {
+        assert_eq!(unquote("plain name.rs"), Path::new("plain name.rs"));
+        assert_eq!(unquote(r#""a\"b\\c\td\033e""#), Path::new("a\"b\\c\td\u{1b}e"));
+    }
 
     #[test]
     fn parses_every_line_including_repeated_commits() {

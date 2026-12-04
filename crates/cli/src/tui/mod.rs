@@ -7,6 +7,7 @@ mod app;
 mod view;
 
 use std::io::{self, IsTerminal, Write};
+use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::{
@@ -38,6 +39,10 @@ pub fn run(repo: Repo, target: &Target, options: Options) -> Result<(), Error> {
         app.view_mut().scroll(view::file_height(width, height));
         paint(&view::draw(&app, width, height))?;
 
+        if app.is_loading() && !event::poll(Duration::from_millis(50))? {
+            app.check_loading();
+            continue;
+        }
         let Event::Key(key) = event::read()? else {
             continue;
         };
@@ -45,10 +50,6 @@ pub fn run(repo: Repo, target: &Target, options: Options) -> Result<(), Error> {
         let Some(action) = action_for(key, page) else {
             continue;
         };
-        if action == Action::Before {
-            app.message = Some("looking further back…".to_owned());
-            paint(&view::draw(&app, width, height))?;
-        }
         if !app.act(action) {
             return Ok(());
         }

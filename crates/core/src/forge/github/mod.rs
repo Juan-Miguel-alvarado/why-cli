@@ -23,7 +23,7 @@ const BATCH: usize = 20;
 /// How many requests run at the same time.
 const AT_ONCE: usize = 5;
 
-const FIELDS: &str = "number title body url merged \
+const FIELDS: &str = "number title body url merged mergeCommit { oid } \
     reviewThreads(first: 20) { nodes { isResolved path line \
         comments(first: 5) { nodes { author { login } body } } } } \
     closingIssuesReferences(first: 10) { nodes { number title body url } }";
@@ -121,13 +121,23 @@ impl Forge for GitHub {
             |oid| {
                 format!(
                     "c{oid}: object(oid: \"{oid}\") {{ ... on Commit {{ \
-                     associatedPullRequests(first: 5) {{ nodes {{ number merged }} }} }} }} "
+                     associatedPullRequests(first: 10) {{ nodes {{ number merged \
+                     mergeCommit {{ oid }} baseRepository {{ nameWithOwner }} }} }} }} }} "
                 )
             },
             |oid, answers| {
                 let answer = &answers[format!("c{oid}")]["associatedPullRequests"];
-                // An open pull request did not bring in anything yet.
-                nodes(answer).find(|pr| pr["merged"] == true)?["number"].as_u64()
+                // An open pull request did not bring in anything yet, and one of another
+                // repository has a number that means something else here.
+                let here = format!("{}/{}", self.owner, self.name);
+                let merged = || {
+                    nodes(answer).filter(|pr| {
+                        let base = pr["baseRepository"]["nameWithOwner"].as_str();
+                        pr["merged"] == true && base.is_none_or(|b| b.eq_ignore_ascii_case(&here))
+                    })
+                };
+                let exact = merged().find(|pr| self::oid(&pr["mergeCommit"]["oid"]) == Some(*oid));
+                exact.or_else(|| merged().next())?["number"].as_u64()
             },
         )
     }
@@ -139,6 +149,7 @@ fn pull_request(value: &Value) -> Option<PullRequest> {
     pr.body = text(&value["body"]).filter(|body| !body.trim().is_empty());
     pr.url = text(&value["url"]);
     pr.merged = value["merged"].as_bool();
+    pr.merge_commit = oid(&value["mergeCommit"]["oid"]);
     pr.review_comments = nodes(&value["reviewThreads"])
         .flat_map(|thread| {
             nodes(&thread["comments"]).filter_map(|comment| {
@@ -168,6 +179,10 @@ fn pull_request(value: &Value) -> Option<PullRequest> {
 
 fn nodes(value: &Value) -> impl Iterator<Item = &Value> {
     value["nodes"].as_array().into_iter().flatten()
+}
+
+fn oid(value: &Value) -> Option<Oid> {
+    value.as_str()?.parse().ok()
 }
 
 fn text(value: &Value) -> Option<String> {

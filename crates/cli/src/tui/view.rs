@@ -58,6 +58,7 @@ pub fn draw(app: &App, width: usize, height: usize) -> Vec<Row> {
     }
 
     let (look, help) = match &app.message {
+        None if app.is_loading() => (Look::Bold, "looking further back…  ← cancel  q quit"),
         Some(message) => (Look::Bold, message.as_str()),
         None => (Look::Dim, HELP),
     };

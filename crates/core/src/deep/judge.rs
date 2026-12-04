@@ -3,9 +3,8 @@
 //! Every check errs towards "no": stopping too early gives a true answer that could have gone
 //! further, while going too far blames a commit that did not write the code.
 
-use std::path::Path;
-
 use super::diff::Hunk;
+use super::language::{Freedom, Language};
 use super::tokens::{Token, tokens};
 use crate::history::{Confidence, Reason};
 
@@ -23,32 +22,35 @@ pub(super) struct Rename<'a> {
 }
 
 /// Whether a hunk only changed how its lines are laid out.
-pub(super) fn layout(hunk: &Hunk, path: &Path) -> Option<Verdict> {
+pub(super) fn layout(hunk: &Hunk, language: &Language) -> Option<Verdict> {
+    let verdict = |reason, confidence| Some(Verdict { reason, confidence });
+    let same_count = hunk.old.len() == hunk.new.len();
+    let pairs = || hunk.old.iter().zip(&hunk.new);
+
+    if same_count && pairs().all(|(a, b)| a.trim_end_matches('\r') == b.trim_end_matches('\r')) {
+        return verdict(Reason::Whitespace, Confidence::Likely);
+    }
     let (old, new) = (tokens(&hunk.old), tokens(&hunk.new));
-    if old.is_empty() || new.is_empty() {
+    if language.freedom == Freedom::None || old.is_empty() || new.is_empty() {
         return None;
     }
-    let indentation_matters = indentation_matters(path);
-
-    let same_lines = hunk.old.len() == hunk.new.len()
-        && old.iter().map(|t| (t.text, t.line)).eq(new.iter().map(|t| (t.text, t.line)));
-    if same_lines {
-        if indentation_matters
-            && !hunk.old.iter().map(|l| indent(l)).eq(hunk.new.iter().map(|l| indent(l)))
-        {
-            return None;
-        }
-        return Some(Verdict { reason: Reason::Whitespace, confidence: Confidence::Likely });
+    if same_count && places(&old).eq(places(&new)) {
+        let indented_alike = pairs().all(|(a, b)| indent(a) == indent(b));
+        let allowed = language.freedom >= Freedom::Indentation || indented_alike;
+        return allowed
+            .then_some(())
+            .and_then(|()| verdict(Reason::Whitespace, Confidence::Likely));
     }
-
-    if !texts(&old).eq(texts(&new)) {
+    if language.freedom < Freedom::Lines
+        || language.has_directive(&hunk.old)
+        || language.has_directive(&hunk.new)
+        || !texts(&old).eq(texts(&new))
+    {
         return None;
     }
     // A comment ends with its line, so joining lines can pull code into it.
-    let comments = hunk.old.iter().chain(&hunk.new).any(|l| l.contains("//") || l.contains('#'));
-    let confidence =
-        if comments || indentation_matters { Confidence::Uncertain } else { Confidence::Likely };
-    Some(Verdict { reason: Reason::Formatting, confidence })
+    let comments = hunk.old.iter().chain(&hunk.new).any(|l| l.contains("//"));
+    verdict(Reason::Formatting, if comments { Confidence::Uncertain } else { Confidence::Likely })
 }
 
 /// The single name a hunk replaced throughout, when that is all it did.
@@ -66,18 +68,52 @@ pub(super) fn rename(hunk: &Hunk) -> Option<Rename<'_>> {
 }
 
 impl Rename<'_> {
-    /// Whether the rest of the file agrees: the old name is gone and the new one is new.
+    /// Whether the file shows that the same thing got another name: it was declared under the old
+    /// name, is declared under the new one, and neither file knows both.
     ///
-    /// Calling another function instead looks just like a rename from within a hunk. This is what
-    /// tells them apart, most of the time; hence a verdict that is never more than uncertain.
+    /// Calling another function, or turning `true` into `false`, looks just like a rename from
+    /// within a hunk. Even so the verdict is never more than uncertain.
     pub(super) fn holds(&self, old_file: &str, new_file: &str) -> Option<Verdict> {
-        let names = |file: &str, name: &str| {
-            let lines: Vec<String> = file.lines().map(str::to_owned).collect();
-            tokens(&lines).iter().any(|t| t.text == name)
-        };
-        (!names(new_file, self.from) && !names(old_file, self.to))
-            .then_some(Verdict { reason: Reason::Renamed, confidence: Confidence::Uncertain })
+        let (old, new) = (lines(old_file), lines(new_file));
+        let (old, new) = (tokens(&old), tokens(&new));
+        let knows = |file: &[Token], name| file.iter().any(|t| t.text == name);
+        let holds = declares(&old, self.from)
+            && declares(&new, self.to)
+            && !knows(&new, self.from)
+            && !knows(&old, self.to);
+        holds.then_some(Verdict { reason: Reason::Renamed, confidence: Confidence::Uncertain })
     }
+}
+
+fn lines(file: &str) -> Vec<String> {
+    file.lines().map(str::to_owned).collect()
+}
+
+/// Whether a file says that something has this name.
+fn declares(file: &[Token], name: &str) -> bool {
+    const INTRODUCTIONS: [&str; 20] = [
+        "let",
+        "mut",
+        "const",
+        "static",
+        "var",
+        "val",
+        "fn",
+        "func",
+        "fun",
+        "function",
+        "def",
+        "class",
+        "struct",
+        "enum",
+        "trait",
+        "interface",
+        "type",
+        "mod",
+        "macro_rules",
+        "union",
+    ];
+    file.windows(2).any(|pair| INTRODUCTIONS.contains(&pair[0].text) && pair[1].text == name)
 }
 
 /// Where some added lines sat among the removed ones, as first and last index, found by following
@@ -89,8 +125,8 @@ pub(super) fn origin(hunk: &Hunk, first: usize, last: usize) -> Option<(usize, u
     Some((old.get(start)?.line, old.get(end)?.line))
 }
 
-/// Where in the file a run of added lines was before, if it was removed elsewhere by the same
-/// change. Gives the line number it started at.
+/// Where in the file a run of added lines was before, if the same change removed it in one place
+/// and added it in one. Gives the line number it started at.
 pub(super) fn moved_from(hunks: &[Hunk], added: &[String]) -> Option<u32> {
     // Closing braces and blank lines are found everywhere.
     let substance: usize =
@@ -98,16 +134,22 @@ pub(super) fn moved_from(hunks: &[Hunk], added: &[String]) -> Option<u32> {
     if substance < 20 {
         return None;
     }
+    let count = |lines: &[String]| lines.windows(added.len()).filter(|w| *w == added).count();
+    if hunks.iter().map(|hunk| count(&hunk.new)).sum::<usize>() != 1 {
+        return None;
+    }
     let mut places = hunks.iter().flat_map(|hunk| {
-        hunk.old
-            .windows(added.len())
-            .enumerate()
+        let windows = hunk.old.windows(added.len()).enumerate();
+        windows
             .filter(|(_, lines)| *lines == added)
             .map(|(at, _)| hunk.old_start + u32::try_from(at).unwrap_or(u32::MAX))
     });
     let place = places.next()?;
-    // Two equally good places are no answer.
     places.next().is_none().then_some(place)
+}
+
+fn places<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (&'a str, usize)> {
+    tokens.iter().map(|t| (t.text, t.line))
 }
 
 fn texts<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = &'a str> {
@@ -118,21 +160,11 @@ fn indent(line: &str) -> &str {
     &line[..line.len() - line.trim_start().len()]
 }
 
-/// Whether the language of a file gives meaning to indentation. Unknown languages count as such.
-fn indentation_matters(path: &Path) -> bool {
-    const FREE_FORM: [&str; 24] = [
-        "rs", "go", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "java", "kt", "js", "jsx", "mjs",
-        "cjs", "ts", "tsx", "php", "swift", "scala", "css", "scss", "json", "dart",
-    ];
-    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
-    !extension.is_some_and(|e| FREE_FORM.contains(&e.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{Hunk, layout, moved_from, origin, rename};
+    use super::{Hunk, Language, layout, moved_from, origin, rename};
     use crate::history::{Confidence, Reason};
 
     fn lines(text: &str) -> Vec<String> {
@@ -144,7 +176,7 @@ mod tests {
     }
 
     fn judged(old: &str, new: &str, path: &str) -> Option<(Reason, Confidence)> {
-        layout(&hunk(old, new), Path::new(path)).map(|v| (v.reason, v.confidence))
+        layout(&hunk(old, new), &Language::of(Path::new(path))).map(|v| (v.reason, v.confidence))
     }
 
     #[test]
@@ -176,6 +208,15 @@ mod tests {
         assert_eq!(judged("  x = 1", "x = 1", "x.py"), None);
         assert_eq!(judged("  x = 1", "x = 1", "Makefile"), None);
         assert!(judged("x=1", "x = 1", "x.py").is_some());
+        assert_eq!(judged("x=1", "x = 1", "x.sh"), None);
+        assert_eq!(judged(".card .title {", ".card.title {", "x.css"), None);
+        assert!(judged("x=1\r", "x=1", "x.sh").is_some(), "line endings are never meaning");
+    }
+
+    #[test]
+    fn line_breaks_are_not_layout_where_they_end_a_statement() {
+        assert_eq!(judged("return\nx", "return x", "x.js"), None);
+        assert_eq!(judged("#define A\nint b;", "#define A int b;", "x.c"), None);
     }
 
     #[test]
@@ -199,9 +240,12 @@ mod tests {
     fn a_rename_needs_the_rest_of_the_file_to_agree() {
         let hunk = hunk("open(x)", "close(x)");
         let rename = rename(&hunk).unwrap();
-        assert!(rename.holds("open(x)", "close(x)").is_some());
-        assert!(rename.holds("open(x)\nclose(y)", "close(x)\nclose(y)").is_none());
-        assert!(rename.holds("open(x)\nopen(y)", "close(x)\nopen(y)").is_none());
+        let declared = |name| format!("fn {name}() {{}}\n{name}(x)");
+        let (open, close) = (declared("open"), declared("close"));
+        assert!(rename.holds(&open, &close).is_some());
+        assert!(rename.holds("open(x)", "close(x)").is_none(), "not declared here");
+        assert!(rename.holds(&format!("{open} close"), &close).is_none(), "both known");
+        assert!(rename.holds(&open, &format!("{close} open")).is_none(), "both known");
     }
 
     #[test]
@@ -217,9 +261,13 @@ mod tests {
         let long = "let something_long = compute_it_now();";
         let removed = hunk(&format!("x\n{long}"), "");
         let removed = Hunk { old_start: 10, ..removed };
-        assert_eq!(moved_from(std::slice::from_ref(&removed), &lines(long)), Some(11));
-        assert_eq!(moved_from(std::slice::from_ref(&removed), &lines("x")), None, "too little");
-        let twice = [hunk(long, ""), removed];
+        let once = [removed, hunk("", long)];
+        assert_eq!(moved_from(&once, &lines(long)), Some(11));
+        assert_eq!(moved_from(&once, &lines("x")), None, "too little");
+        let [removed, added] = once;
+        let twice = [hunk(long, ""), removed, added];
         assert_eq!(moved_from(&twice, &lines(long)), None, "two places");
+        let copied = [hunk(long, long), hunk("", long)];
+        assert_eq!(moved_from(&copied, &lines(long)), None, "one of them is new");
     }
 }

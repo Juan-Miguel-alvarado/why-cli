@@ -1,6 +1,8 @@
 //! What the browser is showing, and how keys change it. Knows nothing about terminals.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
 
 use why_core::{Entry, Error, Explanation, Options, Repo, Target, explain};
 
@@ -107,6 +109,8 @@ pub struct App {
     options: Options,
     /// The views gone through to get here. Never empty.
     views: Vec<View>,
+    /// An older view that is being loaded, and the line to show in it.
+    loading: Option<(Receiver<Result<View, Error>>, usize)>,
     /// Something to tell the user until the next key.
     pub message: Option<String>,
 }
@@ -114,7 +118,7 @@ pub struct App {
 impl App {
     pub fn new(repo: Repo, target: &Target, options: Options) -> Result<Self, Error> {
         let view = View::load(&repo, target, &options)?;
-        Ok(Self { repo, options, views: vec![view], message: None })
+        Ok(Self { repo, options, views: vec![view], loading: None, message: None })
     }
 
     pub fn view(&self) -> &View {
@@ -134,6 +138,9 @@ impl App {
     /// Does what was asked. Gives false when it is time to leave.
     pub fn act(&mut self, action: Action) -> bool {
         self.message = None;
+        if self.is_loading() && !matches!(action, Action::Back | Action::Quit) {
+            return true;
+        }
         let view = self.view_mut();
         match action {
             Action::Move(by) => view.go(view.cursor.saturating_add_signed(by)),
@@ -150,6 +157,7 @@ impl App {
                 view.go(previous.unwrap_or(view.cursor));
             }
             Action::Before => self.before(),
+            Action::Back if self.loading.take().is_some() => {}
             Action::Back if self.depth() > 0 => {
                 self.views.pop();
             }
@@ -173,17 +181,43 @@ impl App {
             lines: None,
             rev: Some(parent.to_string()),
         };
-        match View::load(&self.repo, &target, &self.options) {
-            Ok(mut view) => {
+        // In the background, because it can take a while and the user may change their mind.
+        let (repo, options) = (self.repo.clone(), self.options.clone());
+        let (sender, loaded) = channel();
+        thread::spawn(move || {
+            // Nobody is listening any more if the user gave up on it.
+            let _ = sender.send(View::load(&repo, &target, &options));
+        });
+        self.loading = Some((loaded, line as usize - 1));
+    }
+
+    /// Whether an older view is on its way.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Shows the older view if it has arrived.
+    pub fn check_loading(&mut self) {
+        let Some((loaded, line)) = &self.loading else {
+            return;
+        };
+        let line = *line;
+        match loaded.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(mut view)) => {
                 // The line itself did not exist yet, but its surroundings are close by.
-                view.go(line as usize - 1);
+                view.go(line);
                 self.views.push(view);
             }
-            Err(Error::PathNotTracked { .. }) => {
+            Ok(Err(Error::PathNotTracked { .. })) => {
                 self.message = Some("the file did not exist before this commit".to_owned());
             }
-            Err(error) => self.message = Some(error.to_string()),
+            Ok(Err(error)) => self.message = Some(error.to_string()),
+            Err(TryRecvError::Disconnected) => {
+                self.message = Some("the older version could not be loaded".to_owned());
+            }
         }
+        self.loading = None;
     }
 }
 
@@ -197,7 +231,7 @@ pub(super) mod tests {
         Target,
     };
 
-    use super::{Action, App, View};
+    use super::{Action, App, View, thread};
 
     fn entry(digit: char, lines: &[(u32, u32)]) -> Entry {
         Entry {
@@ -239,7 +273,7 @@ pub(super) mod tests {
     pub(in crate::tui) fn app() -> App {
         // Only has to exist long enough to be opened: nothing is loaded from it.
         let repo = git_repo(tempfile::tempdir().unwrap().path());
-        App { repo, options: Options::default(), views: vec![view()], message: None }
+        App { repo, options: Options::default(), views: vec![view()], loading: None, message: None }
     }
 
     fn git_repo(directory: &Path) -> Repo {
@@ -323,10 +357,19 @@ pub(super) mod tests {
         let mut app = App::new(repo, &target, Options::default()).unwrap();
         assert_eq!(app.view().lines, ["ONE"]);
         app.act(Action::Before);
+        assert!(app.is_loading());
+        while app.is_loading() {
+            thread::sleep(std::time::Duration::from_millis(5));
+            app.check_loading();
+        }
         assert_eq!(app.view().lines, ["one"]);
         app.act(Action::Before);
         assert_eq!(app.message.as_deref(), Some("this is the first commit"));
         app.act(Action::Back);
+        assert_eq!(app.view().lines, ["ONE"]);
+        app.act(Action::Before);
+        app.act(Action::Back);
+        assert!(!app.is_loading(), "loading can be given up on");
         assert_eq!(app.view().lines, ["ONE"]);
     }
 }

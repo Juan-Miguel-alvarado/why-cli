@@ -156,8 +156,10 @@ Four strategies, cheapest first, stopping at the first hit:
 4. **The API** — GitHub is asked which merged pull request a commit came from. Authoritative, and
    the only one that needs the network, so it goes last and only with `--online`.
 
-With `--online`, a number that turns out not to be a pull request is dropped, and GitHub is asked
-about the commit instead.
+With `--online`, a number found locally has to prove itself: the pull request must have been merged
+by the very commit it was found through. If it was not, GitHub is asked about the commit instead. A
+number that is no pull request at all is dropped, and one that stays unproven is shown without
+details.
 
 Which strategy answered is recorded and shown, because they are not equally trustworthy. In a
 fork, a number found locally may belong to the repository it was forked from.
@@ -184,10 +186,11 @@ either side of the commit are compared under progressively looser normalisation:
 same tokens with one identifier consistently substituted. Each level produces a different
 label in the chain.
 
-Every check errs towards stopping. Space inside quotes and between symbols counts as meaning, and so
-does indentation, except in languages known to ignore it. A rename is believed only if the old name
-is gone from the file and the new one was not there before, and is never more than uncertain. Merges
-are not looked past.
+The checks lean towards stopping. Layout is ignored only in languages known to ignore it, and only as
+much of it as they do: line breaks in C or Rust, indentation in JavaScript or Go, spaces in Python.
+Space inside quotes always counts. A rename is believed only where the file declares the name, knew
+it by the old name alone before and by the new one alone after, and is never more than uncertain.
+Reflowed lines are followed word by word. Merges are not looked past.
 
 Commit-level signals — a message mentioning `rustfmt`, an entry in `.git-blame-ignore-revs`,
 the ratio of lines touched to files touched — are not used. In particular, "this commit touched a lot of files" is deliberately *not* a decision criterion:

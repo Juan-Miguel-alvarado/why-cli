@@ -70,7 +70,9 @@ fn from_merges(
         .filter_map(|(oid, merge)| {
             let (summary, _) = commit::split_message(&messages.get(&merge)?.message);
             let number = message::merge_title(&summary)?;
-            Some((oid, PullRequest::unresolved(number, Provenance::MergeCommit)))
+            let mut pr = PullRequest::unresolved(number, Provenance::MergeCommit);
+            pr.merge_commit = Some(merge);
+            Some((oid, pr))
         })
         .collect())
 }

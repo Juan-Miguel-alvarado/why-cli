@@ -1,6 +1,6 @@
 //! Filling in what only a forge knows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Forge, Provenance, PullRequest};
 use crate::error::Result;
@@ -18,44 +18,57 @@ pub(crate) fn enrich(forge: &dyn Forge, entries: &mut [Entry], notes: &mut Vec<N
 }
 
 fn try_enrich(forge: &dyn Forge, entries: &mut [Entry]) -> Result<()> {
-    fill(forge, entries)?;
+    let claims = entries.iter().filter_map(|e| e.pull_request.as_ref()).map(|pr| pr.number);
+    let claimed = fetch(forge, claims)?;
+    let mut unsettled = Vec::new();
+    for entry in entries.iter_mut() {
+        let commit = entry.commit.oid;
+        let settled = match &mut entry.pull_request {
+            None => false,
+            Some(local) => match claimed.get(&local.number) {
+                Some(pr) if brought_in(pr, commit, local) => {
+                    *local = PullRequest { provenance: local.provenance, ..pr.clone() };
+                    true
+                }
+                // It exists, but may belong to a fork or be the original of a backport.
+                Some(_) => false,
+                // Not a pull request at all. Local strategies cannot tell one from an issue.
+                None => {
+                    entry.pull_request = None;
+                    false
+                }
+            },
+        };
+        if !settled {
+            unsettled.push(entry);
+        }
+    }
 
-    // Also asks about commits whose number just turned out not to be a pull request's.
-    let unknown: Vec<Oid> =
-        entries.iter().filter(|e| e.pull_request.is_none()).map(|e| e.commit.oid).collect();
-    if unknown.is_empty() {
+    let commits: Vec<Oid> = unsettled.iter().map(|e| e.commit.oid).collect();
+    if commits.is_empty() {
         return Ok(());
     }
-    let numbers = forge.numbers_for_commits(&unknown)?;
-    for entry in entries.iter_mut().filter(|e| e.pull_request.is_none()) {
-        entry.pull_request = numbers
-            .get(&entry.commit.oid)
-            .map(|number| PullRequest::unresolved(*number, Provenance::Api));
-    }
-    fill(forge, entries)
-}
-
-/// Replaces bare numbers with whole pull requests, or with nothing when there is no such pull
-/// request: local strategies cannot tell one from an issue.
-fn fill(forge: &dyn Forge, entries: &mut [Entry]) -> Result<()> {
-    let bare = |entry: &Entry| entry.pull_request.as_ref().is_some_and(|pr| !pr.is_enriched());
-    let numbers: BTreeSet<u64> = entries
-        .iter()
-        .filter(|e| bare(e))
-        .filter_map(|e| e.pull_request.as_ref())
-        .map(|pr| pr.number)
-        .collect();
-    if numbers.is_empty() {
-        return Ok(());
-    }
-    let found = forge.pull_requests(&numbers.into_iter().collect::<Vec<_>>())?;
-    for entry in entries.iter_mut().filter(|e| bare(e)) {
-        entry.pull_request = entry.pull_request.take().and_then(|known| {
-            let fetched = found.get(&known.number)?.clone();
-            Some(PullRequest { provenance: known.provenance, ..fetched })
-        });
+    let numbers = forge.numbers_for_commits(&commits)?;
+    let found = fetch(forge, numbers.values().copied())?;
+    for entry in unsettled {
+        if let Some(pr) = numbers.get(&entry.commit.oid).and_then(|number| found.get(number)) {
+            entry.pull_request = Some(PullRequest { provenance: Provenance::Api, ..pr.clone() });
+        }
     }
     Ok(())
+}
+
+/// Whether a pull request is the one that brought a commit in, going by the commit that merged it.
+fn brought_in(pr: &PullRequest, commit: Oid, local: &PullRequest) -> bool {
+    pr.merge_commit.is_some_and(|merge| merge == commit || Some(merge) == local.merge_commit)
+}
+
+fn fetch(
+    forge: &dyn Forge,
+    numbers: impl Iterator<Item = u64>,
+) -> Result<BTreeMap<u64, PullRequest>> {
+    let numbers: Vec<u64> = numbers.collect::<BTreeSet<_>>().into_iter().collect();
+    if numbers.is_empty() { Ok(BTreeMap::new()) } else { forge.pull_requests(&numbers) }
 }
 
 #[cfg(test)]
@@ -75,6 +88,7 @@ mod tests {
         fn pull_requests(&self, numbers: &[u64]) -> Result<BTreeMap<u64, PullRequest>> {
             let mut one = PullRequest::unresolved(1, Provenance::Api);
             one.title = Some("One".to_owned());
+            one.merge_commit = Some(oid('b'));
             Ok(numbers.iter().filter(|n| **n == 1).map(|n| (*n, one.clone())).collect())
         }
 
@@ -124,10 +138,18 @@ mod tests {
 
     #[test]
     fn details_are_added_and_the_way_it_was_found_is_kept() {
-        let (pr, notes) = enriched(&Fake, entry('a', Some(1)));
+        let (pr, notes) = enriched(&Fake, entry('b', Some(1)));
         let pr = pr.unwrap();
         assert_eq!((pr.title.as_deref(), pr.provenance), (Some("One"), Provenance::SquashSuffix));
         assert_eq!(notes, 0);
+    }
+
+    #[test]
+    fn a_number_that_belongs_to_something_else_gets_no_details() {
+        // Pull request 1 exists, but did not bring in "aaa…".
+        let (pr, notes) = enriched(&Fake, entry('a', Some(1)));
+        let pr = pr.unwrap();
+        assert_eq!((pr.number, pr.title, notes), (1, None, 0));
     }
 
     #[test]

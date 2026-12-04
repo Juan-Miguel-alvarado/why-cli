@@ -266,9 +266,12 @@ fn list_ranges(mut ranges: Vec<LineRange>) -> String {
     parts.join(", ")
 }
 
-/// Replaces control characters, so that a commit message cannot drive the reader's terminal.
+/// Replaces control characters, so that a commit message can neither drive the reader's terminal
+/// nor show its words in another order than they have.
 pub(crate) fn printable(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    let unsafe_to_print =
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars().map(|c| if unsafe_to_print(c) { '\u{fffd}' } else { c }).collect()
 }
 
 pub(crate) fn truncate(text: &str, max: usize) -> String {
@@ -387,6 +390,7 @@ mod tests {
     #[test]
     fn control_characters_never_reach_the_terminal() {
         assert_eq!(truncate("red \u{1b}[31m", 40), "red \u{fffd}[31m");
+        assert_eq!(truncate("a\u{202e}b", 40), "a\u{fffd}b");
         let spans = [span((1, 1), (1, 1), "o\u{1b}ld.rs")];
         assert_eq!(describe_spans(&spans, Path::new("a.rs")), "line 1 — was o\u{fffd}ld.rs:1");
     }
